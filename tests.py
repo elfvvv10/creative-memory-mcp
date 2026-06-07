@@ -35,7 +35,7 @@ _test_vault.mkdir()
 
 ## Vibe & Direction
 
-Going for a [[marching-groove|marching groove]] feel with heavy sub-bass.
+Going for a [[reference-style|reference groove]] feel with heavy sub-bass.
 
 ## Sound Design
 
@@ -83,8 +83,8 @@ Used in [[001-test-track|Test Track]].
 """)
 
 # Reference
-(_test_vault / "references" / "marching-groove.md").write_text("""\
-# Marching Groove
+(_test_vault / "references" / "reference-style.md").write_text("""\
+# Reference Style
 
 The north star reference track style.
 """)
@@ -143,17 +143,17 @@ check("find_track by partial", _graph.find_track("test") is not None)
 check("find_track miss", _graph.find_track("nonexistent") is None)
 
 # resolve_target
-resolved = _graph.resolve_target("marching-groove")
+resolved = _graph.resolve_target("reference-style")
 check("resolve_target by stem", resolved is not None,
       f"resolved to {resolved}")
 check("resolve_target miss", _graph.resolve_target("nonexistent") is None)
 
 # backlinks
-bl = _graph.get_backlinks("references/marching-groove.md")
+bl = _graph.get_backlinks("references/reference-style.md")
 check("backlinks count", len(bl) == 1,
       f"got {len(bl)}: {[b['source'] for b in bl]}")
 check("backlinks dedup", len(bl) <= len([e for e in _graph.edges
-      if e["target"] == "marching-groove"]),
+      if e["target"] == "reference-style"]),
       "backlinks should be deduped by source")
 
 # outgoing
@@ -243,7 +243,7 @@ check("link_graph adjacency", len(la["adjacency"]) > 0)
 
 # read_backlinks
 bl2 = json.loads(server._handle_read_backlinks(_graph, {
-    "note_path": "references/marching-groove.md"
+    "note_path": "references/reference-style.md"
 }))
 check("backlinks tool", bl2["incoming_count"] >= 1)
 
