@@ -1,0 +1,2547 @@
+#!/usr/bin/env python3
+"""Creative Memory MCP Server — Phase 1: Core Tools.
+
+A domain-specific MCP server that wraps the creative vault, giving an AI agent
+creative-memory superpowers: track dashboards, session capture, link-graph
+intelligence, cross-track search, and creative status.
+
+Phase 1 delivers: read_track_dashboard, write_capture_session, read_link_graph,
+read_backlinks, read_search_vault, read_creative_status.
+"""
+
+import os
+import json
+import re
+from pathlib import Path
+from datetime import datetime
+from collections import defaultdict
+
+from mcp.server import Server
+from mcp.server.stdio import stdio_server
+from mcp.types import Tool, TextContent
+
+# ═══════════════════════════════════════════════════════════════════════
+# Config
+# ═══════════════════════════════════════════════════════════════════════
+
+VAULT_PATH = Path(os.environ.get("CREATIVE_MEMORY_VAULT_PATH", ""))
+READ_ONLY = os.environ.get("CREATIVE_MEMORY_READ_ONLY", "true").lower() == "true"
+BACKUP_ON_WRITE = os.environ.get("CREATIVE_MEMORY_BACKUP_ON_WRITE", "true").lower() == "true"
+
+if not VAULT_PATH.exists():
+    raise RuntimeError(
+        f"Vault path does not exist: {VAULT_PATH}\n"
+        "Set CREATIVE_MEMORY_VAULT_PATH to a valid Obsidian vault."
+    )
+
+
+def _resolve_vault_path(relative: str) -> Path:
+    """Resolve a vault-relative path and block traversal outside the vault.
+
+    Mirrors obsidian-codex-mcp's _resolve_vault_path for consistent
+    security behaviour across both MCP servers.
+    """
+    if not relative or not str(relative).strip():
+        raise ValueError("Path is required")
+    p = Path(str(relative).strip())
+    if p.is_absolute():
+        raise ValueError("Use a path relative to the vault root, not an absolute path")
+    resolved = (VAULT_PATH / p).resolve()
+    try:
+        resolved.relative_to(VAULT_PATH)
+    except ValueError as exc:
+        raise ValueError("Path must stay inside the configured vault") from exc
+    return resolved
+
+# ═══════════════════════════════════════════════════════════════════════
+# Vault Graph Engine
+# ═══════════════════════════════════════════════════════════════════════
+
+_WIKILINK_RE = re.compile(r"\[\[([^\]|#]+?)(?:\|[^\]]+?)?(?:#[^\]]+?)?\]\]")
+
+
+def _note_type(folder: str) -> str:
+    """Classify a note by its folder."""
+    if folder.startswith("track-notes"):
+        return "track"
+    if folder.startswith("production-flows"):
+        return "pattern"
+    if folder.startswith("references"):
+        return "reference"
+    if folder.startswith("sessions"):
+        return "session"
+    if folder.startswith("hermes-bridge"):
+        return "bridge"
+    if folder.startswith("app-ideas"):
+        return "app-idea"
+    if folder.startswith("stylistic-notes"):
+        return "stylistic"
+    if folder.startswith("gear-tools"):
+        return "gear"
+    if folder.startswith("templates"):
+        return "template"
+    if folder.startswith("meta"):
+        return "meta"
+    return "note"
+
+
+class VaultGraph:
+    """Parse all wikilinks into a directed graph with typed nodes."""
+
+    def __init__(self, vault_path: Path):
+        self.vault_path = vault_path
+        self.nodes: dict[str, dict] = {}
+        self.edges: list[dict] = []
+        self._stem_index: dict[str, str] = {}  # stem → rel_path
+
+    def refresh(self):
+        """Rebuild the entire graph from disk."""
+        self.nodes.clear()
+        self.edges.clear()
+        self._stem_index.clear()
+        self._scan()
+
+    def _scan(self):
+        """Scan all .md files and extract wikilinks."""
+        for f in self.vault_path.rglob("*.md"):
+            # Skip dot-prefixed files, backups, and venv/site-packages noise
+            if f.name.startswith(".") or f.name.endswith(".bak"):
+                continue
+            if ".venv" in f.parts or "site-packages" in f.parts:
+                continue
+
+            rel = str(f.relative_to(self.vault_path))
+            folder = str(f.parent.relative_to(self.vault_path)) if f.parent != self.vault_path else ""
+
+            try:
+                text = f.read_text()
+            except Exception:
+                continue
+
+            # Node entry
+            first_line = text.split("\n")[0].lstrip("# ").strip()
+            mtime = datetime.fromtimestamp(f.stat().st_mtime)
+            ntype = _note_type(folder)
+
+            self.nodes[rel] = {
+                "title": first_line or f.stem,
+                "folder": folder if folder else "(root)",
+                "type": ntype,
+                "mtime": mtime.isoformat(),
+                "filename": f.stem,
+            }
+            self._stem_index[f.stem] = rel
+
+            # Extract wikilinks
+            for m in _WIKILINK_RE.finditer(text):
+                target = m.group(1).strip()
+                # Extract display text from the full match
+                full = m.group(0)
+                display = ""
+                pipe_idx = full.find("|")
+                if pipe_idx > 0:
+                    display = full[pipe_idx + 1 : -2].strip()
+
+                line_num = text[: m.start()].count("\n") + 1
+                self.edges.append({
+                    "source": rel,
+                    "target": target,
+                    "display": display,
+                    "line": line_num,
+                })
+
+    def resolve_target(self, target: str) -> str | None:
+        """Resolve a wikilink target to a real note path.
+
+        Tries: exact path match → stem match in _stem_index →
+        stem match with hyphens → case-insensitive stem match.
+        """
+        if target in self.nodes:
+            return target
+        if target in self._stem_index:
+            return self._stem_index[target]
+        # Try matching by stem in track-notes specifically
+        for stem, rel in self._stem_index.items():
+            if stem.lower() == target.lower():
+                return rel
+            # e.g. "26051" matches "26051-dreamstates"
+            if stem.startswith(target + "-") or stem.startswith(target):
+                if rel.startswith("track-notes/"):
+                    return rel
+        return None
+
+    def find_track(self, track_id: str) -> str | None:
+        """Find a track note by ID, name, or partial match."""
+        tid = track_id.lower()
+
+        # 1. Exact stem match in track-notes
+        for rel, node in self.nodes.items():
+            if node["type"] == "track" and node["filename"].lower() == tid:
+                return rel
+
+        # 2. Stem starts with track_id
+        for rel, node in self.nodes.items():
+            if node["type"] == "track" and node["filename"].lower().startswith(tid):
+                return rel
+
+        # 3. Title contains track_id
+        for rel, node in self.nodes.items():
+            if node["type"] == "track" and tid in node["title"].lower():
+                return rel
+
+        return None
+
+    def get_backlinks(self, target_path: str) -> list[dict]:
+        """Find all notes that link TO target_path (deduplicated by source)."""
+        results = []
+        seen_sources: set[str] = set()
+        target_stem = Path(target_path).stem
+        for edge in self.edges:
+            if edge["target"] == target_path or edge["target"] == target_stem:
+                if edge["source"] in seen_sources:
+                    continue
+                seen_sources.add(edge["source"])
+                src = self.nodes.get(edge["source"], {})
+                results.append({
+                    "source": edge["source"],
+                    "source_title": src.get("title", ""),
+                    "source_type": src.get("type", "note"),
+                    "display": edge["display"],
+                    "line": edge["line"],
+                })
+        return results
+
+    def get_outgoing(self, source_path: str) -> list[dict]:
+        """Find all links FROM source_path, with resolved targets."""
+        results = []
+        seen = set()
+        for edge in self.edges:
+            if edge["source"] != source_path:
+                continue
+            resolved = self.resolve_target(edge["target"])
+            key = resolved or edge["target"]
+            if key in seen:
+                continue
+            seen.add(key)
+            tgt = self.nodes.get(resolved, {}) if resolved else {}
+            results.append({
+                "target": edge["target"],
+                "resolved_path": resolved,
+                "target_title": tgt.get("title", edge["target"]),
+                "target_type": tgt.get("type", "unknown"),
+                "display": edge["display"],
+            })
+        return results
+
+    def get_neighbourhood(self, note_path: str, depth: int = 2) -> dict:
+        """N-hop graph neighbourhood."""
+        visited: set[str] = set()
+        nodes_in: dict[str, dict] = {}
+        edges_in: list[dict] = []
+
+        frontier = {note_path}
+        for _hop in range(depth + 1):
+            next_frontier: set[str] = set()
+            for node in frontier:
+                if node in visited:
+                    continue
+                visited.add(node)
+                nd = self.nodes.get(node)
+                if nd:
+                    nodes_in[node] = nd
+                for edge in self.edges:
+                    if edge["source"] == node:
+                        edges_in.append(edge)
+                        resolved = self.resolve_target(edge["target"])
+                        if resolved and resolved not in visited:
+                            next_frontier.add(resolved)
+                    elif (edge["target"] == node
+                          or edge["target"] == Path(node).stem
+                          or self.resolve_target(edge["target"]) == node):
+                        edges_in.append(edge)
+                        if edge["source"] not in visited:
+                            next_frontier.add(edge["source"])
+            frontier = next_frontier - visited
+
+        return {"nodes": nodes_in, "edges": edges_in, "depth": depth}
+
+    def get_stats(self) -> dict:
+        """Link graph statistics."""
+        total = len(self.edges)
+        sources_with_links = len({e["source"] for e in self.edges})
+
+        # Incoming link counts (resolve targets)
+        incoming: dict[str, int] = defaultdict(int)
+        for e in self.edges:
+            resolved = self.resolve_target(e["target"])
+            key = resolved or e["target"]
+            incoming[key] += 1
+
+        # Also count by stem
+        incoming_by_stem: dict[str, int] = defaultdict(int)
+        for e in self.edges:
+            incoming_by_stem[Path(e["target"]).stem] += 1
+
+        # Orphans: notes with no resolved incoming links
+        orphans: list[str] = []
+        for rel in self.nodes:
+            stem = Path(rel).stem
+            if incoming.get(rel, 0) == 0 and incoming_by_stem.get(stem, 0) == 0:
+                orphans.append(rel)
+
+        # Hub nodes (most outgoing links)
+        hub_counts: dict[str, int] = defaultdict(int)
+        for e in self.edges:
+            hub_counts[e["source"]] += 1
+        hubs = sorted(hub_counts.items(), key=lambda x: (-x[1], x[0]))[:5]
+
+        return {
+            "total_edges": total,
+            "notes_with_outgoing_links": sources_with_links,
+            "total_nodes": len(self.nodes),
+            "orphans": orphans,
+            "orphan_count": len(orphans),
+            "hub_nodes": [
+                {"path": h[0], "outgoing_links": h[1]} for h in hubs
+            ],
+        }
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Design Patterns — inspired by supermemoryai/supermemory (MIT license)
+#
+# Three patterns reverse-engineered from Supermemory's open-source MCP
+# server and client code (github.com/supermemoryai/supermemory):
+#
+#   1. Static/Dynamic profile split → track identity vs session context
+#   2. Version chain tracking        → metadata provenance via history table
+#   3. Temporal expiry               → auto-expiring session notes
+#
+# Reimplemented for Creative Memory's local-first, markdown-native
+# architecture. No Supermemory code was copied — these are independent
+# implementations of design patterns observed in their work.
+# ═══════════════════════════════════════════════════════════════════════
+
+_INLINE_META_RE = re.compile(r"\*\*([^*]+?):\*\*\s*(.+)")
+
+
+def _parse_inline_metadata(text: str) -> dict[str, str]:
+    """Parse **Key:** Value style metadata lines."""
+    meta: dict[str, str] = {}
+    for m in _INLINE_META_RE.finditer(text):
+        key = m.group(1).strip().lower().replace(" ", "_")
+        meta[key] = m.group(2).strip()
+    return meta
+
+
+def _extract_sections(text: str) -> dict[str, str]:
+    """Split markdown body into ## sections."""
+    sections: dict[str, str] = {}
+    current_heading = "_preamble"
+    current_lines: list[str] = []
+
+    for line in text.split("\n"):
+        if line.startswith("## "):
+            if current_lines:
+                sections[current_heading] = "\n".join(current_lines).strip()
+            current_heading = line[3:].strip()
+            current_lines = []
+        else:
+            current_lines.append(line)
+
+    if current_lines:
+        sections[current_heading] = "\n".join(current_lines).strip()
+
+    return sections
+
+
+def _flat_val(val) -> str:
+    """Extract plain string from a value that may be a provenance dict."""
+    if isinstance(val, dict):
+        return val.get("current", "")
+    return val
+
+
+def _identity_summary(meta: dict[str, str]) -> str:
+    """One-line summary of track identity: 'E · 126 BPM · Prog House'"""
+    parts = []
+    if meta.get("key"):
+        parts.append(meta["key"].split("—")[0].strip())
+    if meta.get("bpm"):
+        parts.append(f"{meta['bpm']} BPM")
+    if meta.get("genre"):
+        parts.append(meta["genre"])
+    if meta.get("status"):
+        parts.append(meta["status"])
+    return " · ".join(parts) if parts else meta.get("status", "Unknown")
+
+
+def _session_summary(meta: dict[str, str], text: str) -> str:
+    """One-line summary of session state: 'Last session Jun 2 — working on drop'"""
+    last = meta.get("last_worked", "")
+    # Try to extract a hint from the Current Session section
+    sections = _extract_sections(text)
+    current = sections.get("Current Session", "")
+    if current:
+        first_line = current.strip().split("\n")[0]
+        # Clean up markdown bold markers
+        first_line = first_line.replace("**", "").strip()
+        if len(first_line) > 80:
+            first_line = first_line[:77] + "…"
+        if last:
+            return f"Last session {last} — {first_line}"
+        return first_line
+    if last:
+        # Fall back to last session reflection
+        for heading in sections:
+            if heading.lower().startswith("session reflection"):
+                preview = sections[heading][:80].replace("\n", " ")
+                return f"Last session {last} — {preview}…"
+        return f"Last worked: {last}"
+    return "No sessions yet"
+
+
+def _parse_metadata_history(text: str) -> list[dict]:
+    """Parse the ## Metadata History pipe table into version chain entries.
+
+    Table format:
+    | Date | Field | Old | New | Session |
+
+    Returns list of {date, field, old, new, session} dicts.
+    """
+    entries: list[dict] = []
+    sections = _extract_sections(text)
+    history_section = sections.get("Metadata History", "")
+    if not history_section:
+        return entries
+
+    in_table = False
+    for line in history_section.split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("|") and "---" in line.replace(" ", ""):
+            # Header separator row
+            in_table = True
+            continue
+        if in_table and line.startswith("|"):
+            cells = [c.strip() for c in line.split("|")[1:-1]]
+            if len(cells) >= 4:
+                entries.append({
+                    "date": cells[0],
+                    "field": cells[1],
+                    "old": cells[2],
+                    "new": cells[3],
+                    "session": cells[4] if len(cells) > 4 else "",
+                })
+
+    return entries
+
+
+def _parse_session_expiry(text: str) -> dict:
+    """Check if ## Current Session has expired.
+
+    Returns {valid: bool, valid_until: str, content: str}
+    """
+    sections = _extract_sections(text)
+    current = sections.get("Current Session", "")
+    if not current:
+        return {"valid": True, "valid_until": "", "content": ""}
+
+    # Parse **valid_until:** YYYY-MM-DD
+    expiry_match = re.search(r"\*\*valid_until:\*\*\s*(\d{4}-\d{2}-\d{2})", current)
+    if not expiry_match:
+        return {"valid": True, "valid_until": "", "content": current}
+
+    valid_until_str = expiry_match.group(1)
+    try:
+        valid_until = datetime.strptime(valid_until_str, "%Y-%m-%d")
+    except ValueError:
+        return {"valid": True, "valid_until": valid_until_str, "content": current}
+
+    expired = datetime.now() > valid_until
+    return {
+        "valid": not expired,
+        "valid_until": valid_until_str,
+        "content": current if not expired else "",
+    }
+
+
+def _find_unlinked_mentions(text: str, graph: VaultGraph, source_path: str) -> list[dict]:
+    """Detect text mentions of vault notes that aren't yet wikilinks."""
+    source_stem = Path(source_path).stem.lower()
+
+    # Also get source title words for filtering self-references
+    source_node = graph.nodes.get(source_path, {})
+    source_title_lower = source_node.get("title", "").lower()
+    source_title_words = set(w.strip("#*[]()|").lower() for w in source_title_lower.split())
+
+    # Build set of already-linked targets
+    linked_stems: set[str] = set()
+    for edge in graph.edges:
+        if edge["source"] == source_path:
+            linked_stems.add(Path(edge["target"]).stem.lower())
+
+    # Index note stems → rel_path for detection (only meaningful stem names)
+    mention_map: dict[str, tuple[str, str]] = {}  # lowercase_key → (rel_path, title)
+
+    # Words to skip — common section headings and generic terms
+    skip_words = {
+        "about", "there", "their", "which", "would", "could", "should",
+        "arrangement", "direction", "references", "decisions", "session",
+        "reflection", "sketch", "design", "sound", "notes", "prompts",
+        "working", "started", "status", "vibe", "previous", "current",
+    }
+
+    for rel, node in graph.nodes.items():
+        stem = Path(rel).stem
+        if len(stem) < 7:
+            continue
+        stem_lower = stem.lower()
+        if stem_lower not in mention_map:
+            mention_map[stem_lower] = (rel, node["title"], stem_lower)  # (path, title, parent_stem)
+        # Also index hyphenated parts — but only if distinctive (long enough)
+        for part in stem.replace("-", " ").split():
+            if len(part) >= 7 and part.lower() not in skip_words:
+                if part.lower() not in mention_map:
+                    mention_map[part.lower()] = (rel, node["title"], stem_lower)  # store parent
+
+    suggestions: list[dict] = []
+    lines = text.split("\n")
+    for i, line in enumerate(lines, 1):
+        # Skip existing wikilink lines
+        if "]]" in line:
+            continue
+        line_lower = line.lower()
+        for key, (target_path, title, parent_stem) in mention_map.items():
+            if len(key) < 7:
+                continue
+            if key in linked_stems:
+                continue
+            # Don't suggest linking to yourself
+            if key == source_stem:
+                continue
+            # Don't suggest linking based on words in the source note's own title
+            if key in source_title_words:
+                continue
+            # If this key is a part of a hyphenated stem, and the full stem is already
+            # linked, skip it (e.g. "foundation" when "kick-bass-foundation-pass" is linked)
+            if parent_stem != key and parent_stem in linked_stems:
+                continue
+            # Only match at word boundaries
+            if key in line_lower:
+                # Check it's at word boundary
+                idx = line_lower.find(key)
+                before_ok = idx == 0 or not line_lower[idx - 1].isalnum()
+                after_ok = (idx + len(key) >= len(line_lower)
+                            or not line_lower[idx + len(key)].isalnum())
+                if before_ok and after_ok:
+                    suggestions.append({
+                        "line": i,
+                        "context": line.strip()[:120],
+                        "mention": key,
+                        "suggested_target": target_path,
+                        "suggested_title": title,
+                    })
+                    break  # one suggestion per line
+
+    return suggestions
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Tool Handlers
+# ═══════════════════════════════════════════════════════════════════════
+
+
+def _handle_read_creative_status(g: VaultGraph) -> str:
+    """High-level creative pulse check."""
+    total_notes = len(list(VAULT_PATH.rglob("*.md")))
+
+    tracks: list[dict] = []
+    track_dir = VAULT_PATH / "track-notes"
+    if track_dir.exists():
+        for f in sorted(track_dir.glob("*.md")):
+            mtime = datetime.fromtimestamp(f.stat().st_mtime)
+            try:
+                text = f.read_text()
+            except Exception:
+                continue
+            first_line = text.split("\n")[0].lstrip("# ").strip()
+            meta = _parse_inline_metadata(text)
+            tracks.append({
+                "id": f.stem,
+                "title": first_line or f.stem,
+                "path": str(f.relative_to(VAULT_PATH)),
+                "status": meta.get("status", "Unknown"),
+                "key": meta.get("key", ""),
+                "bpm": meta.get("bpm", ""),
+                "genre": meta.get("genre", ""),
+                "last_worked": meta.get("last_worked", ""),
+                "last_modified": mtime.isoformat(),
+                "identity_summary": _identity_summary(meta),
+                "session_summary": _session_summary(meta, text),
+            })
+
+    patterns: list[str] = []
+    pf_dir = VAULT_PATH / "production-flows"
+    if pf_dir.exists():
+        patterns = sorted(f.stem for f in pf_dir.glob("*.md") if not f.name.startswith("."))
+
+    stats = g.get_stats()
+
+    # Intentions
+    intentions = _scan_intentions()
+    pending_intentions = sum(1 for i in intentions if i["status"] == "pending")
+    overdue_intentions = sum(1 for i in intentions if i["overdue"])
+
+    # Detect tracks with expired current sessions
+    stale_tracks: list[str] = []
+    for t in tracks:
+        f = VAULT_PATH / t["path"]
+        try:
+            expiry = _parse_session_expiry(f.read_text())
+            if not expiry["valid"] and expiry["valid_until"]:
+                stale_tracks.append(t["id"])
+        except Exception:
+            pass
+
+    return json.dumps({
+        "vault": str(VAULT_PATH),
+        "read_only": READ_ONLY,
+        "total_notes": total_notes,
+        "active_tracks": len(tracks),
+        "tracks": tracks,
+        "stale_sessions": stale_tracks,
+        "production_patterns": len(patterns),
+        "patterns": patterns,
+        "link_graph": stats,
+        "intentions": {
+            "pending": pending_intentions,
+            "overdue": overdue_intentions,
+            "total": len(intentions),
+        },
+        "checked_at": datetime.now().isoformat(),
+    }, indent=2)
+
+
+def _handle_read_track_dashboard(g: VaultGraph, arguments: dict) -> str:
+    track_id = arguments.get("track", "")
+    if not track_id:
+        return json.dumps({"error": "track parameter is required"})
+
+    track_path = g.find_track(track_id)
+    if not track_path:
+        track_dir = VAULT_PATH / "track-notes"
+        available = sorted(f.stem for f in track_dir.glob("*.md")) if track_dir.exists() else []
+        return json.dumps({
+            "error": f"No track found matching '{track_id}'.",
+            "available_tracks": available,
+        })
+
+    f = VAULT_PATH / track_path
+    try:
+        text = f.read_text()
+    except Exception as e:
+        return json.dumps({"error": f"Cannot read {track_path}: {e}"})
+
+    metadata = _parse_inline_metadata(text)
+    sections = _extract_sections(text)
+    outgoing = g.get_outgoing(track_path)
+    backlinks = g.get_backlinks(track_path)
+
+    # Extract session reflections
+    session_reflections: list[dict] = []
+    for heading, content in sections.items():
+        if heading.lower().startswith("session reflection"):
+            date_str = heading.replace("Session Reflection — ", "").replace(
+                "Session Reflection - ", ""
+            )
+            session_reflections.append({
+                "date": date_str.strip(),
+                "preview": content[:300],
+            })
+
+    unlinked = _find_unlinked_mentions(text, g, track_path)
+
+    # ── Split identity (what the track IS) from session (where you ARE) ──
+    # Pattern from Supermemory: static profile vs dynamic context
+
+    # Parse metadata history for provenance (Pattern 2)
+    history = _parse_metadata_history(text)
+    history_by_field: dict[str, list[dict]] = defaultdict(list)
+    for h in history:
+        history_by_field[h["field"]].append(h)
+
+    # Enhance identity fields with provenance when history exists
+    def _with_provenance(field: str, current_val: str) -> dict | str:
+        changes = history_by_field.get(field, [])
+        if not changes:
+            return current_val
+        latest = changes[-1]
+        return {
+            "current": current_val,
+            "previous": latest["old"],
+            "changed": latest["date"],
+            "reason": latest["session"],
+            "history": changes,
+        }
+
+    identity = {
+        "status": _with_provenance("status", metadata.get("status", "Unknown")),
+        "key": _with_provenance("key", metadata.get("key", "Unknown")),
+        "bpm": _with_provenance("bpm", metadata.get("bpm", "")),
+        "genre": _with_provenance("genre", metadata.get("genre", "")),
+        "started": metadata.get("started", ""),
+        "vibe_direction": sections.get("Vibe & Direction", "")[:500],
+        "arrangement_sketch": sections.get("Arrangement Sketch", "")[:500],
+        "sound_design": sections.get("Sound Design", "")[:500],
+        "mix_notes": sections.get("Mix Notes", "")[:500],
+        "reference_links": [
+            l for l in outgoing if l["target_type"] == "reference"
+        ],
+        "pattern_links": [
+            l for l in outgoing if l["target_type"] == "pattern"
+        ],
+    }
+
+    # Parse session expiry (Pattern 3)
+    expiry = _parse_session_expiry(text)
+
+    session = {
+        "last_worked": metadata.get("last_worked", ""),
+        "current_working_file": metadata.get("current_working_file", ""),
+        "previous_working_file": metadata.get("previous_working_file", ""),
+        "current_session": {
+            "valid": expiry["valid"],
+            "valid_until": expiry["valid_until"],
+            "content": expiry["content"][:500] if expiry["content"] else "",
+        },
+        "session_reflections": session_reflections,
+        "next_session_prompts": sections.get("Next Session Prompts", "")[:800],
+        "decisions_log": sections.get("Decisions Log", "")[:800],
+    }
+
+    return json.dumps({
+        # ── New structured split (primary) ──
+        "identity": identity,
+        "session": session,
+        # ── Backward-compatible flat fields ──
+        "track_id": Path(track_path).stem,
+        "title": sections.get("_preamble", "").split("\n")[0].lstrip("# ").strip(),
+        "path": track_path,
+        "status": _flat_val(identity["status"]),
+        "key": _flat_val(identity["key"]),
+        "started": identity["started"],
+        "last_worked": session["last_worked"],
+        "previous_working_file": session["previous_working_file"],
+        "current_working_file": session["current_working_file"],
+        "vibe_direction": identity["vibe_direction"],
+        "arrangement_sketch": identity["arrangement_sketch"],
+        "sound_design": identity["sound_design"],
+        "mix_notes": identity["mix_notes"],
+        "references_section": sections.get("References", "")[:300],
+        "outgoing_links": [
+            {"target": l["target"], "title": l["target_title"], "type": l["target_type"]}
+            for l in outgoing
+        ],
+        "backlinks": [
+            {"source": bl["source"], "title": bl["source_title"],
+             "type": bl["source_type"], "display": bl["display"]}
+            for bl in backlinks
+        ],
+        "session_reflections": session["session_reflections"],
+        "next_session_prompts": session["next_session_prompts"],
+        "decisions_log": session["decisions_log"],
+        "unlinked_mentions": unlinked[:10],
+        "checked_at": datetime.now().isoformat(),
+    }, indent=2)
+
+
+def _handle_read_link_graph(g: VaultGraph, arguments: dict) -> str:
+    fmt = arguments.get("format", "summary")
+    start_node = arguments.get("start_node")
+    max_depth = arguments.get("max_depth", 2)
+
+    if start_node:
+        resolved = g.resolve_target(start_node) or start_node
+        return json.dumps(g.get_neighbourhood(resolved, max_depth), indent=2)
+
+    if fmt == "edges":
+        return json.dumps({"edges": g.edges}, indent=2)
+
+    if fmt == "adjacency":
+        adj: dict[str, list[str]] = defaultdict(list)
+        for e in g.edges:
+            adj[e["source"]].append(e["target"])
+        return json.dumps({"adjacency": dict(adj)}, indent=2)
+
+    # summary
+    return json.dumps(g.get_stats(), indent=2)
+
+
+def _handle_read_backlinks(g: VaultGraph, arguments: dict) -> str:
+    note_path = arguments.get("note_path", "")
+    if not note_path:
+        return json.dumps({"error": "note_path is required"})
+
+    results = g.get_backlinks(note_path)
+    stem = Path(note_path).stem
+    if not results:
+        results = g.get_backlinks(stem)
+
+    grouped: dict[str, list[dict]] = defaultdict(list)
+    for bl in results:
+        grouped[bl["source_type"]].append({
+            "source": bl["source"],
+            "title": bl["source_title"],
+            "display": bl["display"],
+            "line": bl["line"],
+        })
+
+    total = sum(len(v) for v in grouped.values())
+    return json.dumps({
+        "note_path": note_path,
+        "incoming_count": total,
+        "backlinks_by_type": dict(grouped),
+    }, indent=2)
+
+
+def _handle_read_search_vault(g: VaultGraph, arguments: dict) -> str:
+    query = arguments.get("query", "").strip()
+    scope = arguments.get("scope", "all")
+
+    if not query:
+        return json.dumps({"error": "query is required"})
+
+    scope_folders: dict[str, list[str]] = {
+        "tracks": ["track-notes"],
+        "patterns": ["production-flows"],
+        "references": ["references"],
+        "sessions": ["sessions"],
+        "all": [],
+    }
+
+    target_folders = scope_folders.get(scope)
+    # scope_folders["all"] is empty list → no folder filter
+
+    query_lower = query.lower()
+    results: list[dict] = []
+
+    for rel, node in g.nodes.items():
+        if target_folders and node["folder"] not in target_folders and node["folder"] != "(root)":
+            # "(root)" notes are included in all scopes for files like HERMES-CONTEXT.md
+            if node["folder"] != "(root)":
+                continue
+
+        f = VAULT_PATH / rel
+        try:
+            text_lower = f.read_text().lower()
+        except Exception:
+            continue
+
+        if query_lower not in text_lower:
+            continue
+
+        # Score: title match > filename match
+        score = 0
+        if query_lower in node["title"].lower():
+            score += 10
+        if query_lower in node["filename"].lower():
+            score += 5
+
+        # Build excerpt
+        full_text = f.read_text()
+        idx = full_text.lower().find(query_lower)
+        start = max(0, idx - 60)
+        end = min(len(full_text), idx + len(query) + 60)
+        excerpt = "…" + full_text[start:end].replace("\n", " ").strip() + "…"
+
+        results.append({
+            "path": rel,
+            "title": node["title"],
+            "type": node["type"],
+            "folder": node["folder"],
+            "score": score,
+            "excerpt": excerpt,
+        })
+
+    results.sort(key=lambda r: (-r["score"], r["path"]))
+
+    return json.dumps({
+        "query": query,
+        "scope": scope,
+        "total_matches": len(results),
+        "results": results[:20],
+    }, indent=2)
+
+
+def _handle_write_capture_session(g: VaultGraph, arguments: dict) -> str:
+    if READ_ONLY:
+        return json.dumps({
+            "error": "Server is in read-only mode. "
+            "Set CREATIVE_MEMORY_READ_ONLY=false to enable writes."
+        })
+
+    track_id = arguments.get("track", "")
+    content = arguments.get("content", "")
+    session_type = arguments.get("type", "quick_note")
+
+    if not track_id or not content:
+        return json.dumps({"error": "track and content are required"})
+
+    track_path = g.find_track(track_id)
+    if not track_path:
+        track_dir = VAULT_PATH / "track-notes"
+        available = sorted(f.stem for f in track_dir.glob("*.md")) if track_dir.exists() else []
+        return json.dumps({
+            "error": f"No track found matching '{track_id}'.",
+            "available_tracks": available,
+        })
+
+    f = VAULT_PATH / track_path
+
+    # Backup before writing
+    if BACKUP_ON_WRITE:
+        backup_path = f.with_suffix(".md.bak")
+        try:
+            backup_path.write_text(f.read_text())
+        except Exception:
+            pass  # best-effort backup
+
+    today = datetime.now().strftime("%Y-%m-%d")
+
+    # Detect production pattern mentions
+    detected_patterns: list[str] = []
+    pf_dir = VAULT_PATH / "production-flows"
+    if pf_dir.exists():
+        for pf in sorted(pf_dir.glob("*.md")):
+            if pf.name.startswith("."):
+                continue
+            keywords = pf.stem.replace("-", " ")
+            if keywords.lower() in content.lower():
+                detected_patterns.append(pf.stem)
+
+    # Build session entry
+    pattern_links = ""
+    if detected_patterns:
+        pattern_links = "\n**Detected patterns:** " + ", ".join(
+            f"[[{p}]]" for p in detected_patterns
+        )
+
+    entry = (
+        f"\n\n## Session Note — {today}\n\n"
+        f"{content.strip()}"
+        f"{pattern_links}\n"
+        f"\n— Hermes, captured via Creative Memory MCP\n"
+    )
+
+    try:
+        current = f.read_text()
+    except Exception as e:
+        return json.dumps({"error": f"Cannot read {track_path}: {e}"})
+
+    # Bump the **Last worked:** metadata field so momentum scoring stays accurate.
+    # This is the primary timestamp that read_next_actions relies on.
+    last_worked_pattern = re.compile(r'\*\*Last worked:\*\* \d{4}-\d{2}-\d{2}')
+    if last_worked_pattern.search(current):
+        current = last_worked_pattern.sub(f'**Last worked:** {today}', current)
+    else:
+        # Track note doesn't have a Last worked field yet — add it after Status
+        status_pattern = re.compile(r'(\*\*Status:.*\*\*\n)')
+        if status_pattern.search(current):
+            current = status_pattern.sub(r'\1**Last worked:** ' + today + r'\n', current)
+        else:
+            # Fallback: insert after the title line
+            title_pattern = re.compile(r'(# .+\n)')
+            if title_pattern.search(current):
+                current = title_pattern.sub(r'\1\n**Last worked:** ' + today + r'\n', current)
+
+    new_text = current.rstrip() + entry
+
+    try:
+        f.write_text(new_text)
+    except Exception as e:
+        return json.dumps({"error": f"Cannot write to {track_path}: {e}"})
+
+    return json.dumps({
+        "ok": True,
+        "track_path": track_path,
+        "session_date": today,
+        "type": session_type,
+        "detected_patterns": detected_patterns,
+        "message": f"Session captured to {track_path}.",
+    }, indent=2)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Phase 2 Handlers — Graph Intelligence
+# ═══════════════════════════════════════════════════════════════════════
+
+
+def _find_note_by_name(g: VaultGraph, name: str, folder: str = "") -> str | None:
+    """Find a note by name, optionally restricted to a folder. Tries stem, then title."""
+    name_lower = name.lower().replace("-", " ")
+    # 1. Exact stem match in folder
+    for rel, node in g.nodes.items():
+        if folder and node["folder"] != folder:
+            continue
+        if node["filename"].lower() == name.lower():
+            return rel
+        if node["filename"].lower().replace("-", " ") == name_lower:
+            return rel
+    # 2. Substring match in stem
+    for rel, node in g.nodes.items():
+        if folder and node["folder"] != folder:
+            continue
+        if name.lower() in node["filename"].lower():
+            return rel
+    # 3. Title match
+    for rel, node in g.nodes.items():
+        if folder and node["folder"] != folder:
+            continue
+        if name.lower() in node["title"].lower():
+            return rel
+    return None
+
+
+def _get_all_track_metadata(g: VaultGraph) -> list[dict]:
+    """Parse inline metadata from all track notes."""
+    tracks: list[dict] = []
+    for rel, node in g.nodes.items():
+        if node["type"] != "track":
+            continue
+        try:
+            text = (VAULT_PATH / rel).read_text()
+        except Exception:
+            continue
+        meta = _parse_inline_metadata(text)
+        tracks.append({
+            "path": rel,
+            "id": node["filename"],
+            "title": node["title"],
+            "status": meta.get("status", "Unknown"),
+            "key": meta.get("key", ""),
+            "started": meta.get("started", ""),
+            "last_worked": meta.get("last_worked", ""),
+            "last_modified": node["mtime"],
+        })
+    return tracks
+
+
+def _handle_read_patterns(g: VaultGraph, arguments: dict) -> str:
+    """List production patterns with which tracks use them."""
+    results: list[dict] = []
+    pf_dir = VAULT_PATH / "production-flows"
+    if not pf_dir.exists():
+        return json.dumps({"patterns": [], "message": "No production-flows/ folder found."}, indent=2)
+
+    for pf in sorted(pf_dir.glob("*.md")):
+        if pf.name.startswith("."):
+            continue
+        rel = str(pf.relative_to(VAULT_PATH))
+        node = g.nodes.get(rel, {})
+        # Find tracks that link to this pattern
+        backlinks = g.get_backlinks(rel)
+        used_by = []
+        for bl in backlinks:
+            if bl["source_type"] == "track":
+                # Get track status
+                try:
+                    t_text = (VAULT_PATH / bl["source"]).read_text()
+                    t_meta = _parse_inline_metadata(t_text)
+                    t_status = t_meta.get("status", "Unknown")
+                except Exception:
+                    t_status = "Unknown"
+                used_by.append({
+                    "track": Path(bl["source"]).stem,
+                    "title": bl["source_title"],
+                    "status": t_status,
+                })
+
+        results.append({
+            "name": pf.stem,
+            "title": node.get("title", pf.stem),
+            "path": rel,
+            "used_by_count": len(used_by),
+            "used_by": used_by,
+        })
+
+    return json.dumps({
+        "pattern_count": len(results),
+        "patterns": results,
+    }, indent=2)
+
+
+def _handle_read_cross_track_query(g: VaultGraph, arguments: dict) -> str:
+    """Find tracks sharing a pattern, reference, technique, key, or status."""
+    pattern = arguments.get("pattern", "")
+    qtype = arguments.get("type", "pattern")
+
+    if not pattern:
+        return json.dumps({"error": "pattern parameter is required"})
+
+    results: list[dict] = []
+
+    if qtype == "pattern":
+        # Find the pattern doc, then find tracks that link to it
+        pattern_path = _find_note_by_name(g, pattern, "production-flows")
+        if not pattern_path:
+            return json.dumps({
+                "error": f"No pattern found matching '{pattern}'.",
+                "available_patterns": [
+                    n["filename"] for r, n in g.nodes.items()
+                    if n["type"] == "pattern"
+                ],
+            })
+        backlinks = g.get_backlinks(pattern_path)
+        for bl in backlinks:
+            if bl["source_type"] == "track":
+                try:
+                    t_text = (VAULT_PATH / bl["source"]).read_text()
+                    t_meta = _parse_inline_metadata(t_text)
+                except Exception:
+                    t_meta = {}
+                results.append({
+                    "track": Path(bl["source"]).stem,
+                    "title": bl["source_title"],
+                    "status": t_meta.get("status", "Unknown"),
+                    "key": t_meta.get("key", ""),
+                    "last_worked": t_meta.get("last_worked", ""),
+                    "match_type": "wikilink",
+                })
+
+    elif qtype == "reference":
+        ref_path = _find_note_by_name(g, pattern, "references")
+        if not ref_path:
+            return json.dumps({
+                "error": f"No reference found matching '{pattern}'.",
+            })
+        backlinks = g.get_backlinks(ref_path)
+        for bl in backlinks:
+            if bl["source_type"] == "track":
+                try:
+                    t_text = (VAULT_PATH / bl["source"]).read_text()
+                    t_meta = _parse_inline_metadata(t_text)
+                except Exception:
+                    t_meta = {}
+                results.append({
+                    "track": Path(bl["source"]).stem,
+                    "title": bl["source_title"],
+                    "status": t_meta.get("status", "Unknown"),
+                    "key": t_meta.get("key", ""),
+                    "last_worked": t_meta.get("last_worked", ""),
+                    "match_type": "wikilink",
+                })
+
+    elif qtype == "technique":
+        # Search track content for the technique keyword
+        pattern_lower = pattern.lower()
+        all_tracks = _get_all_track_metadata(g)
+        for t in all_tracks:
+            try:
+                text = (VAULT_PATH / t["path"]).read_text().lower()
+            except Exception:
+                continue
+            if pattern_lower in text:
+                # Find the matching context
+                idx = text.find(pattern_lower)
+                start = max(0, idx - 40)
+                end = min(len(text), idx + len(pattern) + 40)
+                excerpt = "…" + (VAULT_PATH / t["path"]).read_text()[start:end].replace("\n", " ").strip() + "…"
+                results.append({
+                    "track": t["id"],
+                    "title": t["title"],
+                    "status": t["status"],
+                    "key": t["key"],
+                    "last_worked": t["last_worked"],
+                    "match_type": "content",
+                    "excerpt": excerpt,
+                })
+
+    elif qtype in ("key", "status"):
+        all_tracks = _get_all_track_metadata(g)
+        for t in all_tracks:
+            val = t.get(qtype, "").lower()
+            if pattern.lower() in val:
+                results.append({
+                    "track": t["id"],
+                    "title": t["title"],
+                    "status": t["status"],
+                    "key": t["key"],
+                    "last_worked": t["last_worked"],
+                    "match_type": qtype,
+                })
+
+    return json.dumps({
+        "query": pattern,
+        "type": qtype,
+        "match_count": len(results),
+        "matches": results,
+    }, indent=2)
+
+
+def _handle_read_link_health(g: VaultGraph, arguments: dict) -> str:
+    """Comprehensive link graph audit."""
+    # Broken links
+    broken: list[dict] = []
+    seen_broken: set[tuple[str, str]] = set()
+    for edge in g.edges:
+        resolved = g.resolve_target(edge["target"])
+        if resolved is None:
+            key = (edge["source"], edge["target"])
+            if key not in seen_broken:
+                seen_broken.add(key)
+                broken.append({
+                    "source": edge["source"],
+                    "broken_target": edge["target"],
+                    "line": edge["line"],
+                })
+
+    # Orphans (no incoming links)
+    incoming_stems: set[str] = set()
+    for edge in g.edges:
+        resolved = g.resolve_target(edge["target"])
+        if resolved:
+            incoming_stems.add(Path(resolved).stem)
+        incoming_stems.add(Path(edge["target"]).stem)
+
+    orphans: list[str] = []
+    for rel, node in g.nodes.items():
+        stem = Path(rel).stem
+        if stem not in incoming_stems:
+            orphans.append(rel)
+
+    # Dead-ends (no outgoing links)
+    sources_with_links: set[str] = {e["source"] for e in g.edges}
+    dead_ends: list[str] = []
+    for rel in g.nodes:
+        if rel not in sources_with_links:
+            dead_ends.append(rel)
+
+    # Most-linked-to (incoming link counts, resolved)
+    incoming_counts: dict[str, int] = defaultdict(int)
+    for edge in g.edges:
+        resolved = g.resolve_target(edge["target"])
+        key = resolved or edge["target"]
+        incoming_counts[key] += 1
+    most_linked = sorted(incoming_counts.items(), key=lambda x: -x[1])[:10]
+
+    # Density stats
+    total_notes = len(g.nodes)
+    notes_with_outgoing = len(sources_with_links)
+    total_edges = len(g.edges)
+    avg_outgoing = total_edges / max(total_notes, 1)
+
+    return json.dumps({
+        "broken_links": broken,
+        "broken_count": len(broken),
+        "orphans": orphans,
+        "orphan_count": len(orphans),
+        "dead_ends": dead_ends,
+        "dead_end_count": len(dead_ends),
+        "most_linked_to": [
+            {"note": n, "incoming": c,
+             "title": g.nodes.get(n, {}).get("title", ""),
+             "type": g.nodes.get(n, {}).get("type", "")}
+            for n, c in most_linked
+        ],
+        "density": {
+            "total_notes": total_notes,
+            "notes_with_outgoing_links": notes_with_outgoing,
+            "notes_without_outgoing_links": total_notes - notes_with_outgoing,
+            "total_edges": total_edges,
+            "avg_outgoing_links_per_note": round(avg_outgoing, 2),
+            "link_coverage_pct": round(100 * notes_with_outgoing / max(total_notes, 1), 1),
+        },
+    }, indent=2)
+
+
+def _handle_read_find_orphans(g: VaultGraph, arguments: dict) -> str:
+    """List orphan notes with suggested parent notes."""
+    folder = arguments.get("folder", "")
+
+    # Find orphans (no incoming links)
+    incoming_stems: set[str] = set()
+    for edge in g.edges:
+        resolved = g.resolve_target(edge["target"])
+        if resolved:
+            incoming_stems.add(Path(resolved).stem)
+        incoming_stems.add(Path(edge["target"]).stem)
+
+    orphan_list: list[dict] = []
+    for rel, node in g.nodes.items():
+        if folder and node["folder"] != folder:
+            continue
+        stem = Path(rel).stem
+        if stem not in incoming_stems:
+            # Suggest parent notes: notes that mention this orphan's title
+            suggested_parents: list[dict] = []
+            title_lower = node["title"].lower()
+            for rel2, node2 in g.nodes.items():
+                if rel2 == rel:
+                    continue
+                if folder and node2["folder"] != folder:
+                    continue
+                try:
+                    text = (VAULT_PATH / rel2).read_text().lower()
+                except Exception:
+                    continue
+                if title_lower in text and len(title_lower) > 7:
+                    suggested_parents.append({
+                        "path": rel2,
+                        "title": node2["title"],
+                        "type": node2["type"],
+                    })
+            orphan_list.append({
+                "path": rel,
+                "title": node["title"],
+                "type": node["type"],
+                "folder": node["folder"],
+                "suggested_parents": suggested_parents[:5],
+            })
+
+    return json.dumps({
+        "orphan_count": len(orphan_list),
+        "folder_filter": folder or "(all)",
+        "orphans": orphan_list,
+    }, indent=2)
+
+
+def _handle_read_suggest_links(g: VaultGraph, arguments: dict) -> str:
+    """Find unlinked mentions with substring matching and confidence scoring."""
+    note_path = arguments.get("note_path", "")
+    auto_fix = arguments.get("auto_fix", False)
+
+    if not note_path:
+        return json.dumps({"error": "note_path is required"})
+
+    # Resolve the note path
+    resolved = g.resolve_target(note_path) or note_path
+    if resolved not in g.nodes:
+        return json.dumps({"error": f"Note not found: {note_path}"})
+
+    f = VAULT_PATH / resolved
+    try:
+        text = f.read_text()
+    except Exception as e:
+        return json.dumps({"error": f"Cannot read {resolved}: {e}"})
+
+    text_lower = text.lower()
+
+    # Build set of already-linked stems
+    linked_stems: set[str] = set()
+    for edge in g.edges:
+        if edge["source"] == resolved:
+            linked_stems.add(Path(edge["target"]).stem.lower())
+
+    # Find unlinked mentions
+    suggestions: list[dict] = []
+    source_stem = Path(resolved).stem.lower()
+
+    for rel, node in g.nodes.items():
+        stem = node["filename"]
+        stem_lower = stem.lower()
+
+        # Skip self, already linked, short stems, and source stem
+        if rel == resolved or len(stem) < 6 or stem_lower in linked_stems:
+            continue
+        if stem_lower == source_stem:
+            continue
+
+        # Skip infrastructure notes (bridge, app-ideas, templates, meta) —
+        # link suggestions should be creative-domain notes
+        if node["type"] in ("bridge", "app-idea", "template", "meta"):
+            continue
+
+        # Check if stem appears as substring in text
+        confidence = 0
+        match_type = ""
+
+        # Exact hyphenated stem match (e.g. "marching-groove-pocket")
+        if stem_lower in text_lower:
+            confidence = 90
+            match_type = "exact_stem"
+        else:
+            # Try hyphenated parts independently
+            parts = stem.replace("-", " ").split()
+            if len(parts) >= 2:
+                matched_parts = sum(1 for p in parts if len(p) >= 5 and p.lower() in text_lower)
+                if matched_parts >= 2:
+                    confidence = 60 + (matched_parts * 10)
+                    match_type = "partial_stem"
+                elif matched_parts == 1 and len(parts[0]) >= 7:
+                    confidence = 40
+                    match_type = "single_part"
+
+            # Try title words
+            if confidence == 0:
+                title_words = [w.strip("#*[]()|").lower() for w in node["title"].split()
+                               if len(w) > 6]
+                matched_words = sum(1 for w in title_words if w in text_lower)
+                if matched_words >= 2:
+                    confidence = 30 + (matched_words * 5)
+                    match_type = "title_words"
+
+        if confidence > 0:
+            # Find the matching context
+            idx = text_lower.find(stem_lower)
+            if idx < 0 and match_type == "partial_stem":
+                idx = text_lower.find(parts[0].lower())
+            if idx < 0:
+                idx = 0
+            start = max(0, idx - 30)
+            end = min(len(text), idx + len(stem) + 30)
+            context = text[start:end].replace("\n", " ").strip()
+
+            suggestions.append({
+                "suggested_target": rel,
+                "suggested_title": node["title"],
+                "target_type": node["type"],
+                "confidence": confidence,
+                "match_type": match_type,
+                "context": f"…{context}…",
+            })
+
+    # Sort by confidence desc
+    suggestions.sort(key=lambda s: -s["confidence"])
+
+    # Auto-fix: add wikilinks
+    applied: list[str] = []
+    if auto_fix and suggestions:
+        if READ_ONLY:
+            return json.dumps({
+                "error": "auto_fix requires CREATIVE_MEMORY_READ_ONLY=false.",
+                "suggestions_found": len(suggestions),
+            })
+
+        # Backup
+        if BACKUP_ON_WRITE:
+            try:
+                f.with_suffix(".md.bak").write_text(text)
+            except Exception:
+                pass
+
+        # Add high-confidence suggestions as wikilinks at first mention
+        new_text = text
+        for s in suggestions:
+            if s["confidence"] < 70:
+                continue
+            target_stem = Path(s["suggested_target"]).stem
+            link = f"[[{target_stem}]]"
+            if link not in new_text:
+                # Find first occurrence of the stem in text and add a wikilink after it
+                stem_lower = target_stem.lower()
+                idx = new_text.lower().find(stem_lower)
+                if idx >= 0:
+                    end_idx = idx + len(target_stem)
+                    new_text = new_text[:end_idx] + f" (see {link})" + new_text[end_idx:]
+                    applied.append(target_stem)
+
+        if applied:
+            try:
+                f.write_text(new_text)
+            except Exception as e:
+                return json.dumps({"error": f"Failed to write: {e}"})
+
+    return json.dumps({
+        "note_path": resolved,
+        "suggestions_found": len(suggestions),
+        "suggestions": suggestions[:15],
+        "auto_fix_applied": applied if auto_fix else None,
+    }, indent=2)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Phase 3 Handlers — Guidance & Intelligence
+# ═══════════════════════════════════════════════════════════════════════
+
+
+def _handle_read_creativity_streak(g: VaultGraph, arguments: dict) -> str:
+    """Compute creativity streak from session dates across all track notes.
+
+    Scans all track notes for session dates (from ## Session Reflection and
+    ## Session Note headers), deduplicates across tracks (same day = 1 session),
+    and calculates current and longest consecutive-day streaks.
+
+    This is a computed view, not a stored artifact — the source of truth is
+    the session dates in track notes. No manual maintenance needed.
+    """
+    now = datetime.now().date()
+
+    # Collect all session dates from all track notes
+    all_dates: set[str] = set()
+
+    # Regex: ## Session Reflection — 2026-05-22  or  ## Session Note — 2026-05-28
+    session_header_re = re.compile(
+        r'^##\s+Session\s+(?:Reflection|Note)\s+[—–-]\s+(\d{4}-\d{2}-\d{2})',
+        re.IGNORECASE | re.MULTILINE,
+    )
+
+    # Also scan track notes for session dates in Decisions Log entries
+    # e.g. "- 2026-05-08 — Drum groove laid down..."
+    decision_date_re = re.compile(
+        r'^-\s+(\d{4}-\d{2}-\d{2})\s+[—–-]',
+        re.MULTILINE,
+    )
+
+    for rel, node in g.nodes.items():
+        if node["type"] != "track":
+            continue
+        try:
+            text = (VAULT_PATH / rel).read_text()
+        except Exception:
+            continue
+
+        # Extract from session headers (most reliable)
+        for m in session_header_re.finditer(text):
+            all_dates.add(m.group(1))
+
+        # Also extract from decisions log as fallback for sessions
+        # without formal reflection/note headers
+        for m in decision_date_re.finditer(text):
+            all_dates.add(m.group(1))
+
+    if not all_dates:
+        return json.dumps({
+            "current_streak": 0,
+            "longest_streak": 0,
+            "total_session_days": 0,
+            "session_dates": [],
+            "message": "No session dates found in any track notes. Start creating!",
+        }, indent=2)
+
+    # Sort dates ascending
+    sorted_dates = sorted(
+        all_dates,
+        key=lambda d: datetime.strptime(d, "%Y-%m-%d").date(),
+    )
+    date_objs = [datetime.strptime(d, "%Y-%m-%d").date() for d in sorted_dates]
+
+    # Find consecutive runs
+    from datetime import timedelta
+
+    runs: list[list[str]] = []
+    current_run: list[str] = [sorted_dates[0]]
+
+    for i in range(1, len(sorted_dates)):
+        prev_date = date_objs[i - 1]
+        curr_date = date_objs[i]
+        if (curr_date - prev_date).days == 1:
+            current_run.append(sorted_dates[i])
+        else:
+            runs.append(current_run)
+            current_run = [sorted_dates[i]]
+    runs.append(current_run)  # Don't forget the last run
+
+    # Current streak: if the most recent date is today or yesterday,
+    # count the run that ends at the most recent date
+    most_recent_date = date_objs[-1]
+    days_since_last = (now - most_recent_date).days
+
+    current_streak = 0
+    current_streak_dates: list[str] = []
+
+    if days_since_last <= 1:
+        # The most recent run is the current streak
+        current_streak = len(runs[-1])
+        current_streak_dates = runs[-1]
+    # else: streak is broken, current_streak stays 0
+
+    # Longest streak
+    longest_run = max(runs, key=len)
+    longest_streak = len(longest_run)
+
+    # Build per-track breakdown
+    tracks_breakdown: list[dict] = []
+    for rel, node in g.nodes.items():
+        if node["type"] != "track":
+            continue
+        try:
+            text = (VAULT_PATH / rel).read_text()
+        except Exception:
+            continue
+
+        track_dates: set[str] = set()
+        for m in session_header_re.finditer(text):
+            track_dates.add(m.group(1))
+        for m in decision_date_re.finditer(text):
+            track_dates.add(m.group(1))
+
+        if track_dates:
+            tracks_breakdown.append({
+                "track": node["filename"],
+                "title": node["title"],
+                "session_days": len(track_dates),
+                "dates": sorted(track_dates),
+            })
+
+    return json.dumps({
+        "current_streak": current_streak,
+        "current_streak_dates": current_streak_dates,
+        "current_streak_active": days_since_last <= 1,
+        "days_since_last_session": days_since_last,
+        "most_recent_date": sorted_dates[-1],
+        "longest_streak": longest_streak,
+        "longest_streak_dates": longest_run,
+        "total_session_days": len(all_dates),
+        "all_dates": sorted_dates,
+        "by_track": tracks_breakdown,
+        "checked_at": now.isoformat(),
+    }, indent=2)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Pillar Zero — Intentions & Commitments
+# ═══════════════════════════════════════════════════════════════════════
+
+_YAML_KV_RE = re.compile(r"^([a-z_]+):\s*(.+)$", re.IGNORECASE)
+
+
+def _parse_yaml_frontmatter(text: str) -> dict[str, str]:
+    """Parse simple YAML frontmatter between --- delimiters.
+
+    Handles the key: value format used by intention notes without
+    requiring PyYAML. Returns empty dict if no frontmatter found.
+
+    If multiple ``---`` blocks exist (Obsidian metadata + user frontmatter),
+    prefers the block that contains ``type:`` or the largest non-empty block.
+    """
+    lines = text.split("\n")
+
+    # Find all --- delimited blocks
+    blocks: list[dict[str, str]] = []
+    in_block = False
+    current_block: dict[str, str] = {}
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped == "---":
+            if in_block and current_block:
+                blocks.append(current_block)
+                current_block = {}
+            in_block = not in_block
+            continue
+        if in_block:
+            m = _YAML_KV_RE.match(stripped)
+            if m:
+                current_block[m.group(1).strip().lower()] = m.group(2).strip()
+
+    if in_block and current_block:
+        blocks.append(current_block)
+
+    if not blocks:
+        return {}
+
+    # Prefer block with 'type' key (intention frontmatter), then largest
+    for block in blocks:
+        if "type" in block:
+            return block
+    return max(blocks, key=len)
+
+
+def _scan_intentions() -> list[dict]:
+    """Scan the vault's intentions/ directory for intention notes.
+
+    An intention note is a markdown file with YAML frontmatter that
+    includes ``type: intention``. Returns all intentions sorted by
+    status (pending/overdue → done) then by due date.
+    """
+    intentions_dir = VAULT_PATH / "intentions"
+    if not intentions_dir.exists():
+        return []
+
+    now = datetime.now()
+    results: list[dict] = []
+
+    for f in sorted(intentions_dir.glob("*.md")):
+        try:
+            text = f.read_text()
+        except Exception:
+            continue
+
+        fm = _parse_yaml_frontmatter(text)
+        if fm.get("type", "").lower() != "intention":
+            continue
+
+        # Determine if overdue
+        due_str = fm.get("due", "")
+        overdue = False
+        due_dt = None
+        if due_str:
+            try:
+                due_dt = datetime.fromisoformat(due_str)
+                # Handle timezone-aware vs naive comparison
+                due_naive = due_dt.replace(tzinfo=None) if due_dt.tzinfo else due_dt
+                overdue = due_naive < now and fm.get("status", "").lower() == "pending"
+            except ValueError:
+                pass
+
+        # Extract body (after frontmatter)
+        body = ""
+        lines = text.split("\n")
+        in_body = False
+        fm_closed = False
+        for line in lines:
+            if line.strip() == "---":
+                if not fm_closed:
+                    fm_closed = True
+                    continue
+                else:
+                    in_body = False  # second ---, skip it
+                    continue
+            if fm_closed:
+                in_body = True
+            if in_body:
+                body += line + "\n"
+
+        # Pull wikilinks from body
+        wikilinks = [m.group(1) for m in _WIKILINK_RE.finditer(body)]
+
+        # Preview: first non-empty, non-heading line of body
+        preview = ""
+        for bline in body.strip().split("\n"):
+            stripped = bline.strip()
+            if stripped and not stripped.startswith("#"):
+                preview = stripped[:200]
+                break
+
+        results.append({
+            "path": str(f.relative_to(VAULT_PATH)),
+            "title": f.stem,
+            "status": fm.get("status", "unknown"),
+            "created": fm.get("created", ""),
+            "due": due_str,
+            "overdue": overdue,
+            "recurrence": fm.get("recurrence", "once"),
+            "author": fm.get("author", ""),
+            "preview": preview,
+            "wikilinks": wikilinks,
+            "resolved_at": fm.get("resolved_at", ""),
+        })
+
+    # Sort: pending/overdue first, then by due date, then done
+    def _sort_key(item: dict) -> tuple:
+        status_order = {"pending": 0, "overdue": 0, "unknown": 1, "done": 3, "cancelled": 3}
+        if item["overdue"]:
+            status_rank = -1  # overdue trumps all
+        else:
+            status_rank = status_order.get(item["status"], 2)
+        return (status_rank, item["due"] or "9999")
+
+    results.sort(key=_sort_key)
+    return results
+
+
+def _handle_read_intentions(g: VaultGraph, arguments: dict) -> str:
+    """Read all intentions from the vault.
+
+    Optional filter: ``status`` (pending, done, cancelled, all).
+    Defaults to ``status=pending`` — shows active intentions only.
+    """
+    status_filter = arguments.get("status", "pending").lower()
+    all_intentions = _scan_intentions()
+
+    if status_filter != "all":
+        if status_filter == "active":
+            all_intentions = [i for i in all_intentions
+                              if i["status"] in ("pending",) or i["overdue"]]
+        else:
+            all_intentions = [i for i in all_intentions
+                              if i["status"] == status_filter or
+                              (status_filter == "pending" and i["overdue"])]
+
+    pending = sum(1 for i in all_intentions if i["status"] == "pending")
+    overdue = sum(1 for i in all_intentions if i["overdue"])
+    done = sum(1 for i in all_intentions if i["status"] == "done")
+
+    return json.dumps({
+        "total": len(all_intentions),
+        "pending": pending,
+        "overdue": overdue,
+        "done": done,
+        "intentions": all_intentions,
+        "checked_at": datetime.now().isoformat(),
+    }, indent=2)
+
+
+def _handle_write_intention(g: VaultGraph, arguments: dict) -> str:
+    """Create a new intention note in the vault's intentions/ directory.
+
+    Required: ``title``. Optional: ``description``, ``due`` (ISO timestamp),
+    ``recurrence`` (once/daily/weekly/reactive), ``author`` (default: hermes).
+
+    Generates a date-stamped filename slug with correct YAML frontmatter.
+    """
+    if READ_ONLY:
+        return json.dumps({
+            "error": "Server is in read-only mode. "
+            "Set CREATIVE_MEMORY_READ_ONLY=false to enable writes."
+        })
+
+    title = arguments.get("title", "").strip()
+    description = arguments.get("description", "").strip()
+    due = arguments.get("due", "")
+    recurrence = arguments.get("recurrence", "once")
+    author = arguments.get("author", "hermes")
+
+    if not title:
+        return json.dumps({"error": "title is required"})
+
+    # Generate filename slug from title
+    slug = re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')
+    if not slug:
+        return json.dumps({"error": "Could not generate valid filename from title"})
+
+    intentions_dir = VAULT_PATH / "intentions"
+    intentions_dir.mkdir(parents=True, exist_ok=True)
+
+    f = intentions_dir / f"{slug}.md"
+    if f.exists():
+        return json.dumps({
+            "error": f"An intention with slug '{slug}' already exists. "
+            f"Use a different title or resolve/delete the existing one first.",
+            "existing_path": str(f.relative_to(VAULT_PATH)),
+        })
+
+    # Backup (best-effort, only matters if we're overwriting — here it's a create so no-op)
+    if BACKUP_ON_WRITE and f.exists():
+        try:
+            backup_path = f.with_suffix(".md.bak")
+            backup_path.write_text(f.read_text())
+        except Exception:
+            pass
+
+    now_iso = datetime.now().isoformat()
+
+    # Build frontmatter — match the exact format _scan_intentions expects
+    fm_lines = [
+        "---",
+        "type: intention",
+        "status: pending",
+        f"created: {now_iso}",
+    ]
+    if due:
+        fm_lines.append(f"due: {due}")
+    fm_lines.append(f"recurrence: {recurrence}")
+    fm_lines.append(f"author: {author}")
+    fm_lines.append("resolved_at: null")
+    fm_lines.append("resolution: null")
+    fm_lines.append("---")
+
+    # Build body
+    body_lines = [f"# {title}"]
+    if description:
+        body_lines.append("")
+        body_lines.append(description)
+
+    content = "\n".join(fm_lines) + "\n\n" + "\n".join(body_lines) + "\n"
+
+    try:
+        f.write_text(content)
+    except Exception as e:
+        return json.dumps({"error": f"Cannot write to {f}: {e}"})
+
+    return json.dumps({
+        "ok": True,
+        "path": str(f.relative_to(VAULT_PATH)),
+        "slug": slug,
+        "title": title,
+        "message": f"Intention '{title}' created at intentions/{slug}.md.",
+    }, indent=2)
+
+
+def _handle_resolve_intention(g: VaultGraph, arguments: dict) -> str:
+    """Mark an intention as done.
+
+    Required: ``slug`` (filename stem, e.g. 'implement-pillar-zero').
+    Optional: ``resolution`` — free-text summary of what actually happened.
+
+    Updates the YAML frontmatter: status→done, resolved_at→now, resolution→text.
+    Preserves all other fields (created, due, recurrence, author, type).
+    """
+    if READ_ONLY:
+        return json.dumps({
+            "error": "Server is in read-only mode. "
+            "Set CREATIVE_MEMORY_READ_ONLY=false to enable writes."
+        })
+
+    slug = arguments.get("slug", "").strip()
+    resolution = arguments.get("resolution", "").strip()
+
+    if not slug:
+        return json.dumps({"error": "slug is required"})
+
+    intentions_dir = VAULT_PATH / "intentions"
+    if not intentions_dir.exists():
+        return json.dumps({"error": "No intentions directory exists yet."})
+
+    f = intentions_dir / f"{slug}.md"
+
+    if not f.exists():
+        available = sorted(p.stem for p in intentions_dir.glob("*.md"))
+        return json.dumps({
+            "error": f"No intention found with slug '{slug}'.",
+            "available_intentions": available,
+        })
+
+    # Backup
+    if BACKUP_ON_WRITE:
+        try:
+            backup_path = f.with_suffix(".md.bak")
+            backup_path.write_text(f.read_text())
+        except Exception:
+            pass
+
+    current = f.read_text()
+
+    # Parse existing frontmatter and body
+    fm = _parse_yaml_frontmatter(current)
+    if fm.get("type", "").lower() != "intention":
+        return json.dumps({
+            "error": f"File intentions/{slug}.md is not marked as an intention "
+            f"(type={fm.get('type', 'missing')}). Refusing to modify."
+        })
+
+    # Skip if already resolved
+    if fm.get("status", "").lower() == "done":
+        return json.dumps({
+            "error": f"Intention '{slug}' is already resolved (resolved_at={fm.get('resolved_at', 'unknown')}).",
+        })
+
+    # Extract body — everything after the closing frontmatter delimiter
+    body_lines: list[str] = []
+    fm_dashes = 0
+    for line in current.split("\n"):
+        if line.strip() == "---":
+            fm_dashes += 1
+            if fm_dashes >= 2:
+                continue  # skip the closing delimiter itself
+        if fm_dashes >= 2:
+            body_lines.append(line)
+
+    body = "\n".join(body_lines)
+
+    now_iso = datetime.now().isoformat()
+
+    # Rebuild frontmatter preserving all existing keys, overriding resolution fields
+    preserved_order = ["type", "status", "created", "due", "recurrence", "author",
+                       "resolved_at", "resolution"]
+    new_fm_lines: list[str] = []
+    handled: set[str] = set()
+
+    for key in preserved_order:
+        if key == "status":
+            new_fm_lines.append("status: done")
+        elif key == "resolved_at":
+            new_fm_lines.append(f"resolved_at: {now_iso}")
+        elif key == "resolution":
+            new_fm_lines.append(f"resolution: {resolution or 'Resolved.'}")
+        elif key in fm:
+            new_fm_lines.append(f"{key}: {fm[key]}")
+        handled.add(key)
+
+    # Append any extra keys from original frontmatter not in our preserved order
+    for key in fm:
+        if key not in handled:
+            new_fm_lines.append(f"{key}: {fm[key]}")
+
+    new_content = "---\n" + "\n".join(new_fm_lines) + "\n---\n" + body
+
+    try:
+        f.write_text(new_content)
+    except Exception as e:
+        return json.dumps({"error": f"Cannot write to {f}: {e}"})
+
+    return json.dumps({
+        "ok": True,
+        "path": str(f.relative_to(VAULT_PATH)),
+        "slug": slug,
+        "resolved_at": now_iso,
+        "previous_status": fm.get("status", "unknown"),
+        "message": f"Intention '{slug}' resolved.",
+    }, indent=2)
+
+
+def _handle_read_next_actions(g: VaultGraph, arguments: dict) -> str:
+    """Momentum-first next-actions engine. Thinks like a producer, not a PM."""
+    track_filter = arguments.get("track", "")
+
+    all_tracks = _get_all_track_metadata(g)
+    if track_filter:
+        all_tracks = [t for t in all_tracks if track_filter.lower() in t["id"].lower()]
+
+    if not all_tracks:
+        return json.dumps({"message": "No tracks found.", "actions": []}, indent=2)
+
+    actions: list[dict] = []
+    now = datetime.now()
+
+    for t in all_tracks:
+        try:
+            text = (VAULT_PATH / t["path"]).read_text()
+        except Exception:
+            continue
+
+        sections = _extract_sections(text)
+        meta = _parse_inline_metadata(text)
+
+        # ── Momentum ──
+        last_worked_str = t.get("last_worked", "")
+        days_since = None
+        if last_worked_str:
+            try:
+                last_date = datetime.strptime(last_worked_str.split(" —")[0].split(";")[0].strip(), "%Y-%m-%d")
+                days_since = (now - last_date).days
+            except ValueError:
+                pass
+
+        # Count sessions (reflections + notes)
+        session_count = 0
+        for heading in sections:
+            if heading.lower().startswith("session reflection") or heading.lower().startswith("session note"):
+                session_count += 1
+
+        # Momentum scoring
+        momentum_score = 0
+        momentum_label = "cold"
+        if days_since is not None:
+            if days_since <= 1:
+                momentum_score = 90
+                momentum_label = "hot — worked on today/yesterday"
+            elif days_since <= 3:
+                momentum_score = 70
+                momentum_label = f"warm — last worked {days_since}d ago"
+            elif days_since <= 7:
+                momentum_score = 40
+                momentum_label = f"cooling — last worked {days_since}d ago"
+            else:
+                momentum_score = 10
+                momentum_label = f"cold — last worked {days_since}d ago"
+
+        # ── Bottleneck detection ──
+        bottleneck = ""
+        stalled = False
+        next_prompts = sections.get("Next Session Prompts", "")
+
+        # Check if the same issue appears across multiple session reflections
+        reflection_texts: list[str] = []
+        for heading, content in sections.items():
+            if heading.lower().startswith("session reflection"):
+                reflection_texts.append(content.lower())
+
+        # Simple stall detection: check if bass/kick/mix words appear in multiple reflections
+        stall_keywords = {
+            "bass": "bass needs work",
+            "kick": "kick needs tuning",
+            "mix": "mix needs attention",
+            "stuck": "seems stuck",
+            "preset": "sound design stall — needs new preset/patch",
+            "arrangement": "arrangement stall — structure needs rethinking",
+            "energy": "energy/dynamics stall — track needs dynamic variation",
+        }
+        for keyword, label in stall_keywords.items():
+            count = sum(1 for rt in reflection_texts if keyword in rt)
+            if count >= 2:
+                bottleneck = label
+                stalled = True
+                break
+
+        if not bottleneck and next_prompts:
+            # Extract first priority item as bottleneck
+            for line in next_prompts.split("\n"):
+                if "priority" in line.lower() or "focus" in line.lower():
+                    bottleneck = line.strip().lstrip("- *").strip()[:100]
+                    break
+
+        # ── Cross-track pattern opportunities ──
+        outgoing = g.get_outgoing(t["path"])
+        patterns_used = [l["target"] for l in outgoing if l["target_type"] == "pattern"]
+
+        cross_track_suggestions: list[dict] = []
+        for pattern_name in patterns_used:
+            pattern_path = g.resolve_target(pattern_name)
+            if pattern_path:
+                # Find other tracks that also link to this pattern
+                backlinks = g.get_backlinks(pattern_path)
+                for bl in backlinks:
+                    if bl["source_type"] == "track" and bl["source"] != t["path"]:
+                        other_stem = Path(bl["source"]).stem
+                        cross_track_suggestions.append({
+                            "track": other_stem,
+                            "title": bl["source_title"],
+                            "shared_pattern": pattern_name,
+                            "signal": f"Both use {pattern_name} — could borrow ideas",
+                        })
+
+        # ── Build action entry ──
+        priority = momentum_score
+        if stalled:
+            priority += 20  # Stalled tracks need attention too
+        if bottleneck:
+            priority += 10  # Clear bottleneck = clear action
+
+        action = {
+            "track": t["id"],
+            "title": t["title"],
+            "status": t["status"],
+            "key": t.get("key", ""),
+            "last_worked": t.get("last_worked", ""),
+            "session_count": session_count,
+            "momentum": {
+                "score": momentum_score,
+                "label": momentum_label,
+                "days_since_last_session": days_since,
+            },
+            "bottleneck": bottleneck if bottleneck else None,
+            "stalled": stalled,
+            "next_prompt_preview": next_prompts[:200] if next_prompts else "",
+            "cross_track_opportunities": cross_track_suggestions[:3],
+            "recommendation": "",
+        }
+
+        # ── Generate recommendation ──
+        if momentum_score >= 70 and not stalled:
+            action["recommendation"] = (
+                f"🔥 Hot momentum on {t['id']}. Strike while it's fresh — "
+                f"this is your highest-energy track right now."
+            )
+        elif momentum_score >= 70 and stalled:
+            action["recommendation"] = (
+                f"⚡ {t['id']} has energy but is stuck on: {bottleneck}. "
+                f"Consider a focused session on just this one thing."
+            )
+        elif stalled and bottleneck:
+            action["recommendation"] = (
+                f"🔧 {t['id']} is stalled on: {bottleneck}. "
+                f"Try a fresh approach — reference tracks, tutorial, or a constraint exercise."
+            )
+        elif momentum_score >= 40:
+            action["recommendation"] = (
+                f"📡 {t['id']} is cooling but has {session_count} session(s) of history. "
+                f"Good candidate if you want to pick up where you left off."
+            )
+        else:
+            action["recommendation"] = (
+                f"❄️ {t['id']} is cold ({days_since}d since last session). "
+                f"Only open it if something specific is pulling you back."
+            )
+
+        actions.append(action)
+
+    # Sort by priority desc
+    actions.sort(key=lambda a: -a["momentum"]["score"])
+
+    # Include active intentions
+    all_intentions = _scan_intentions()
+    active_intentions = [i for i in all_intentions if i["status"] == "pending" or i["overdue"]]
+
+    return json.dumps({
+        "track_count": len(actions),
+        "filter": track_filter or "(all)",
+        "actions": actions,
+        "intentions": {
+            "pending": sum(1 for i in all_intentions if i["status"] == "pending"),
+            "overdue": sum(1 for i in all_intentions if i["overdue"]),
+            "active": active_intentions[:5],  # top 5 urgent intentions
+        },
+        "checked_at": now.isoformat(),
+    }, indent=2)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# MCP Server Setup
+# ═══════════════════════════════════════════════════════════════════════
+
+server = Server("creative-memory")
+
+
+@server.list_tools()
+async def list_tools() -> list[Tool]:
+    tools: list[Tool] = [
+        Tool(
+            name="read_creative_status",
+            description=(
+                "Get a high-level snapshot of the creative vault: active tracks, "
+                "production patterns, link graph stats, and what needs attention. "
+                "The creative equivalent of 'git status'."
+            ),
+            inputSchema={"type": "object", "properties": {}, "required": []},
+        ),
+        Tool(
+            name="read_track_dashboard",
+            description=(
+                "Assemble the full North Star Dashboard for a track. Returns: status, "
+                "key, dates, vibe/direction, arrangement sketch, sound design notes, "
+                "mix notes, linked references and patterns (outgoing wikilinks), "
+                "backlinks from other notes, session reflections, next-session prompts, "
+                "decisions log, and unlinked mentions. Use this to get immediate context "
+                "when opening a track after time away."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "track": {
+                        "type": "string",
+                        "description": "Track ID, name, or partial match (e.g. '26051', '26051-dreamstates', 'dreamstates').",
+                    }
+                },
+                "required": ["track"],
+            },
+        ),
+        Tool(
+            name="read_link_graph",
+            description=(
+                "Return the vault's wikilink graph. Use format='summary' for statistics "
+                "(total edges, orphans, hub nodes), 'edges' for the full edge list, "
+                "'adjacency' for an adjacency map. Use start_node + max_depth for "
+                "neighbourhood queries around a specific note."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "format": {
+                        "type": "string",
+                        "description": "'summary' (default) | 'edges' | 'adjacency'.",
+                    },
+                    "start_node": {
+                        "type": "string",
+                        "description": "Note path to get N-hop neighbourhood for.",
+                    },
+                    "max_depth": {
+                        "type": "integer",
+                        "description": "Hops from start_node (default: 2).",
+                    },
+                },
+                "required": [],
+            },
+        ),
+        Tool(
+            name="read_backlinks",
+            description=(
+                "Show everything that links TO a given note — the inverse of wikilink "
+                "traversal. Results grouped by source type (track, reference, session, "
+                "pattern, etc.). The most useful graph question: 'what connects to this?'"
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "note_path": {
+                        "type": "string",
+                        "description": "Path to the target note (e.g. 'references/marching-groove-pocket.md'). Also accepts just the note stem.",
+                    }
+                },
+                "required": ["note_path"],
+            },
+        ),
+        Tool(
+            name="read_search_vault",
+            description=(
+                "Domain-aware vault search with type scoping. Scope options: 'tracks', "
+                "'patterns', 'references', 'sessions', or 'all'. Results ranked by "
+                "relevance (title match > content match) with context excerpts."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Search query string.",
+                    },
+                    "scope": {
+                        "type": "string",
+                        "description": "'tracks' | 'patterns' | 'references' | 'sessions' | 'all' (default: 'all').",
+                    },
+                },
+                "required": ["query"],
+            },
+        ),
+        # ── Phase 2 ──
+        Tool(
+            name="read_patterns",
+            description=(
+                "List all documented production patterns and which tracks use them. "
+                "Returns each pattern's title, path, usage count, and the tracks "
+                "that link to it with their current status."
+            ),
+            inputSchema={"type": "object", "properties": {}, "required": []},
+        ),
+        Tool(
+            name="read_cross_track_query",
+            description=(
+                "Find tracks sharing a pattern, reference, technique, key, or status. "
+                "Type='pattern': find tracks using a named production pattern. "
+                "Type='reference': find tracks referencing a specific reference track. "
+                "Type='technique': search track content for a keyword. "
+                "Type='key' or 'status': find tracks by musical key or workflow status."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "pattern": {
+                        "type": "string",
+                        "description": "Pattern name, reference name, technique keyword, key, or status value.",
+                    },
+                    "type": {
+                        "type": "string",
+                        "description": "'pattern' | 'reference' | 'technique' | 'key' | 'status' (default: 'pattern').",
+                    },
+                },
+                "required": ["pattern"],
+            },
+        ),
+        Tool(
+            name="read_link_health",
+            description=(
+                "Comprehensive link graph audit. Returns: broken links (targets that "
+                "don't resolve), orphan notes (no incoming links), dead-end notes "
+                "(no outgoing links), most-linked-to notes (hub nodes), and density "
+                "stats (avg links per note, link coverage percentage)."
+            ),
+            inputSchema={"type": "object", "properties": {}, "required": []},
+        ),
+        Tool(
+            name="read_find_orphans",
+            description=(
+                "List notes with zero incoming wikilinks, with suggested parent notes "
+                "that mention the orphan's title. Optionally restrict to a folder. "
+                "Orphans are invisible in the graph — this surfaces them so they can "
+                "be connected."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "folder": {
+                        "type": "string",
+                        "description": "Optional folder to restrict search (e.g. 'track-notes', 'references').",
+                    },
+                },
+                "required": [],
+            },
+        ),
+        Tool(
+            name="read_suggest_links",
+            description=(
+                "Analyze a note's content and find unlinked mentions — text that "
+                "references another vault note by name but isn't a wikilink yet. "
+                "Returns suggestions with confidence scores (exact stem match=90, "
+                "partial stem=60-80, title words=30-45). If auto_fix=true, adds "
+                "high-confidence (70+) wikilinks automatically. Requires "
+                "CREATIVE_MEMORY_READ_ONLY=false for auto_fix."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "note_path": {
+                        "type": "string",
+                        "description": "Path to the note to analyze (e.g. 'track-notes/26051-dreamstates.md').",
+                    },
+                    "auto_fix": {
+                        "type": "boolean",
+                        "description": "If true, automatically add high-confidence wikilinks (requires write mode).",
+                    },
+                },
+                "required": ["note_path"],
+            },
+        ),
+        # ── Phase 3 ──
+        Tool(
+            name="read_creativity_streak",
+            description=(
+                "Compute your creativity streak from session dates across all track notes. "
+                "Returns current consecutive-day streak, longest streak, streak history, "
+                "and per-track breakdown. This is a COMPUTED VIEW — the source of truth "
+                "is session dates in your track notes, not a manually-maintained file. "
+                "No manual upkeep needed; it's always accurate. Also returns "
+                "days_since_last_session and whether the streak is active."
+            ),
+            inputSchema={"type": "object", "properties": {}, "required": []},
+        ),
+        Tool(
+            name="read_next_actions",
+            description=(
+                "Suggest what to work on next, based on vault state. Thinks like a "
+                "producer, not a project manager. Returns momentum-ranked tracks with: "
+                "momentum score (hot/warm/cooling/cold), bottleneck detection (same "
+                "issue across 2+ sessions = stalled), cross-track pattern opportunities, "
+                "and a human-readable recommendation. Optionally filter to a specific "
+                "track."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "track": {
+                        "type": "string",
+                        "description": "Optional track ID to restrict to (e.g. '26051').",
+                    },
+                },
+                "required": [],
+            },
+        ),
+        # ── Pillar Zero ──
+        Tool(
+            name="read_intentions",
+            description=(
+                "Read intentions (commitments, obligations, scheduled tasks) from "
+                "the vault's intentions/ directory. An intention is a markdown note "
+                "with ``type: intention`` YAML frontmatter. Returns pending/overdue "
+                "intentions sorted by urgency. Optional status filter. "
+                "This is Pillar Zero of Creative Memory — what the system is "
+                "supposed to DO, not just what it knows."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "status": {
+                        "type": "string",
+                        "description": (
+                            "Filter by status: 'pending' (default, active only), "
+                            "'active' (pending + overdue), 'done', 'cancelled', or "
+                            "'all' (everything)."
+                        ),
+                    },
+                },
+                "required": [],
+            },
+        ),
+    ]
+
+    if not READ_ONLY:
+        tools.append(Tool(
+            name="write_capture_session",
+            description=(
+                "Create a date-stamped session note for a track. Auto-detects production "
+                "pattern mentions and adds wikilinks. Appends to the track note. "
+                "Requires CREATIVE_MEMORY_READ_ONLY=false."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "track": {
+                        "type": "string",
+                        "description": "Track ID or name (e.g. '26051', 'dreamstates').",
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Raw session notes — free text, whatever was done/discovered/decided.",
+                    },
+                    "type": {
+                        "type": "string",
+                        "description": "'wrapup' | 'quick_note' | 'reflection' (default: 'quick_note').",
+                    },
+                },
+                "required": ["track", "content"],
+            },
+        ))
+        tools.append(Tool(
+            name="write_intention",
+            description=(
+                "Create a new intention note (Pillar Zero). Intentions are commitments, "
+                "obligations, or scheduled tasks — the executive layer of Creative Memory. "
+                "Required: title. Optional: description, due (ISO timestamp), recurrence, author. "
+                "Requires CREATIVE_MEMORY_READ_ONLY=false."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "Title of the intention (e.g. 'Implement Pillar Zero').",
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "Free-text description — what needs to happen, context, links.",
+                    },
+                    "due": {
+                        "type": "string",
+                        "description": "ISO timestamp for deadline (e.g. '2026-06-11T00:00:00+05:30').",
+                    },
+                    "recurrence": {
+                        "type": "string",
+                        "description": "Once, daily, weekly, or reactive (default: once).",
+                    },
+                    "author": {
+                        "type": "string",
+                        "description": "Who created this intention (default: hermes).",
+                    },
+                },
+                "required": ["title"],
+            },
+        ))
+        tools.append(Tool(
+            name="resolve_intention",
+            description=(
+                "Mark an intention as done. Updates frontmatter: status→done, "
+                "resolved_at→now, resolution→your summary. Required: slug (filename stem). "
+                "Optional: resolution text. Requires CREATIVE_MEMORY_READ_ONLY=false."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "slug": {
+                        "type": "string",
+                        "description": "Filename stem of the intention (e.g. 'implement-pillar-zero').",
+                    },
+                    "resolution": {
+                        "type": "string",
+                        "description": "Free-text summary of what actually happened.",
+                    },
+                },
+                "required": ["slug"],
+            },
+        ))
+
+    return tools
+
+
+@server.call_tool()
+async def call_tool(name: str, arguments: dict) -> list[TextContent]:
+    # Rebuild graph fresh on every call so vault changes are picked up
+    g = VaultGraph(VAULT_PATH)
+    g._scan()
+
+    handlers = {
+        "read_creative_status": lambda: _handle_read_creative_status(g),
+        "read_track_dashboard": lambda: _handle_read_track_dashboard(g, arguments),
+        "read_link_graph": lambda: _handle_read_link_graph(g, arguments),
+        "read_backlinks": lambda: _handle_read_backlinks(g, arguments),
+        "read_search_vault": lambda: _handle_read_search_vault(g, arguments),
+        "write_capture_session": lambda: _handle_write_capture_session(g, arguments),
+        # Phase 2
+        "read_patterns": lambda: _handle_read_patterns(g, arguments),
+        "read_cross_track_query": lambda: _handle_read_cross_track_query(g, arguments),
+        "read_link_health": lambda: _handle_read_link_health(g, arguments),
+        "read_find_orphans": lambda: _handle_read_find_orphans(g, arguments),
+        "read_suggest_links": lambda: _handle_read_suggest_links(g, arguments),
+        # Phase 3
+        "read_creativity_streak": lambda: _handle_read_creativity_streak(g, arguments),
+        "read_next_actions": lambda: _handle_read_next_actions(g, arguments),
+        # Pillar Zero
+        "read_intentions": lambda: _handle_read_intentions(g, arguments),
+        "write_intention": lambda: _handle_write_intention(g, arguments),
+        "resolve_intention": lambda: _handle_resolve_intention(g, arguments),
+    }
+
+    handler = handlers.get(name)
+    if handler:
+        result = handler()
+    else:
+        result = json.dumps({"error": f"Unknown tool: {name}"})
+
+    return [TextContent(type="text", text=result)]
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Entrypoint
+# ═══════════════════════════════════════════════════════════════════════
+
+
+async def main():
+    async with stdio_server() as (read_stream, write_stream):
+        await server.run(
+            read_stream, write_stream, server.create_initialization_options()
+        )
+
+
+if __name__ == "__main__":
+    import asyncio
+    asyncio.run(main())
