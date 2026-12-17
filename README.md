@@ -1,141 +1,88 @@
-# Creative Memory MCP Server
+# Creative Memory MCP
 
-A domain-specific MCP (Model Context Protocol) server that gives AI agents creative-memory superpowers. Built for musicians, producers, and anyone maintaining a living creative vault — track notes, session logs, production patterns, references, and intentions.
+An MCP server that gives an AI agent a working memory over a folder of markdown notes — built for a music producer's creative process.
 
-## What It Does
+The vault is plain markdown (Obsidian-friendly). The server reads it, writes it, and answers questions about it: track notes, session notes, production patterns, references, intentions, constraints. There is no database and no cloud — the vault is the database.
 
-16 tools that turn a markdown vault into a queryable, writeable creative memory system:
+## What it is
 
-### Track & Session Tools
-- **`read_track_dashboard`** — structured summary of a track: status, last session, key discoveries, bottleneck, linked patterns
-- **`write_capture_session`** — create a date-stamped session note for a track with auto-detected pattern wikilinks
-- **`read_next_actions`** — momentum-ranked recommendations for what to work on next (hot/warm/cooling/cold)
-- **`read_creativity_streak`** — compute consecutive-day creative streak from session dates across all tracks
-- **`read_creative_status`** — vault-wide pulse check: active tracks, pending intentions, last session date
+- **22 tools** over one MCP server (stdio)
+- **Local-first** — every note is a `.md` file in a folder you choose; nothing leaves your machine
+- **Read-only by default** — write tools are an explicit opt-in; writes back up the file first
+- **The conventions are the product** — the tools work with any markdown; the starter vault ships one tested way of organising it
 
-### Link Graph & Discovery
-- **`read_link_graph`** — the wikilink graph: what connects to what, filtered by depth and direction
-- **`read_backlinks`** — which notes point TO a target note (reverse graph)
-- **`read_search_vault`** — full-text search with wikilink-aware ranking
-- **`read_patterns`** — list all documented production patterns with usage statistics
-- **`read_cross_track_query`** — search for patterns or techniques across all tracks
-- **`read_find_orphans`** — find notes with zero incoming links, with suggested parent notes
-- **`read_suggest_links`** — find unlinked mentions in a note and suggest wikilinks (optional auto-fix)
+What it is not: it does not listen to audio (it learns from the words, decisions and references recorded in your notes, not from your tracks), not a database, not an app, not multi-user.
 
-### Link Health
-- **`read_link_health`** — scan for broken wikilinks across the vault
+## What's in the repo
 
-### Intentions (Pillar Zero)
-- **`read_intentions`** — scan pending/overdue commitments (the executive layer — what the system is supposed to DO, not just what it knows)
-- **`write_intention`** — create a new intention with YAML frontmatter, due date, and recurrence
-- **`resolve_intention`** — mark an intention as done with audit trail (resolved_at + resolution)
+| Path | What |
+|---|---|
+| `server.py` | The MCP server — one file, pure Python plus the `mcp` library |
+| `session_metrics.py` | Session counting and momentum helpers shared with the server |
+| `tests.py` | 48 unit tests |
+| `vault-starter/` | An empty vault skeleton: folder layout, note templates, one example prompt |
+| `AGENT-README.md` | The guide to hand your agent — conventions, the tools, the house rules. **The most important file.** |
+| `install/` | MCP config snippets: `hermes.md`, `claude.md` |
+| `README.md` | This file |
 
-## Prerequisites
-
-- Python 3.11+
-- An Obsidian-compatible markdown vault (any folder of `.md` files with wikilinks)
-- The `mcp` Python library
+## Quick start
 
 ```bash
-pip install mcp
-```
-
-## Quick Start
-
-```bash
-# Clone
 git clone https://github.com/elfvvv10/creative-memory-mcp.git
 cd creative-memory-mcp
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
-# Install
-pip install -r requirements.txt
-
-# Set your vault path
-export CREATIVE_MEMORY_VAULT_PATH="/path/to/your/vault"
-
-# Test (read-only)
-python3 -c "
-import os, json
-os.environ['CREATIVE_MEMORY_VAULT_PATH'] = '/path/to/your/vault'
-os.environ['CREATIVE_MEMORY_READ_ONLY'] = 'true'
-from server import VaultGraph
-g = VaultGraph(os.environ['CREATIVE_MEMORY_VAULT_PATH'])
-g._scan()
-print(f'Found {len(g.pages)} notes, {len(g.backlinks)} backlink relationships')
-"
+# make it your vault
+cp -r vault-starter ~/creative-vault        # or point at an existing Obsidian vault
 ```
 
-## Expected Vault Structure
+Then:
 
-The server expects a vault with these directories. All are optional — tools gracefully handle missing directories, but the full feature set requires them:
+1. Add the server to your agent's MCP config — see `install/hermes.md` or `install/claude.md` — with `CREATIVE_MEMORY_VAULT_PATH` set to your vault.
+2. Ask your agent to **read `AGENT-README.md`** (the file in this repo) and then call `read_creative_status`.
+3. Start: copy `vault-starter/templates/track-note.md` into `track-notes/` under a name like `YYMMDD-track-name.md` — or just tell your agent what you're working on and let it create the first note from the template guide.
 
-```
-vault/
-├── track-notes/          # Per-track markdown files (session log, status, metadata)
-│   └── 26051-example.md  # Format: YAML frontmatter + markdown body with wikilinks
-├── production-flows/     # Reusable production patterns and techniques
-│   └── marching-groove.md
-├── references/           # Reference tracks, design principles, external notes
-├── intentions/           # Pillar Zero — commitments with YAML frontmatter
-│   └── finish-track.md   # Format: type: intention, status: pending, due: ISO8601
-└── prompts/              # (optional) Agent guidance documents
-```
+## The 22 tools
 
-A track note looks like:
+**Reading the vault (8)** — `read_creative_status` · `read_track_dashboard` · `read_search_vault` · `read_patterns` · `read_cross_track_query` · `read_backlinks` · `read_link_graph` · `read_creativity_streak`
 
-```markdown
----
-track_id: "26051"
-title: "Dreamstates"
-status: "arrangement"
-key: "F minor"
-bpm: 125
-genre: "progressive house"
-last_worked: 2026-06-05
----
+**Link-graph health (3)** — `read_link_health` · `read_find_orphans` · `read_suggest_links`
 
-# Dreamstates
+**What to do next (1)** — `read_next_actions`
 
-## Session: 2026-06-05
+**Session loop (5)** — `start_session_timer` · `check_session_timer` · `mark_session_pending` · `log_session` · `write_capture_session`
 
-Worked on bassline — tightened sub groove, added filter automation.
-Referenced [[production-flows/marching-groove|marching groove]] pattern.
-```
+**Intentions and constraints (5)** — `read_intentions` · `write_intention` · `resolve_intention` · `read_constraints` · `write_constraint`
 
-## Connecting to an Agent
+## What the server actually relies on
 
-The server speaks MCP over stdio. Configure your agent's MCP settings:
+The tools only read a handful of things:
 
-```yaml
-mcp_servers:
-  creative-memory:
-    command: python3
-    args:
-      - /path/to/creative-memory-mcp/server.py
-    env:
-      CREATIVE_MEMORY_VAULT_PATH: "/path/to/your/vault"
-      CREATIVE_MEMORY_READ_ONLY: "true"      # Set to "false" to enable write tools
-      CREATIVE_MEMORY_BACKUP_ON_WRITE: "true" # Auto-backup files before writing
+- **`track-notes/*.md`** — one file per track, YAML frontmatter (`title`, `status`, `key`, `bpm`, `genre`, `created`, …) and `##` sections: `Vibe & Direction`, `Arrangement Sketch`, `Sound Design`, `Mix Notes`, `Next Session Prompts`, `Decisions Log`
+- **Session headings** — `## Session Note — YYYY-MM-DD` (or `## Session — …`, `## Session Reflection — …`). One session = one calendar day; session count = distinct dates; last worked = the newest session date
+- **Wikilinks** — `[[note-stem]]` or `[[note-stem|display text]]`
+- **Optional folders** — `production-flows/` (patterns), `references/`, `intentions/` (`type: intention` frontmatter), `constraints/` (`constraint_type: constraint`)
+
+Everything else in the templates is convention, and conventions bend. The full detail — what each tool does, when to call it, and the house rules for writing into someone's memory — is in `AGENT-README.md`.
+
+## Honest notes
+
+- **Built for one producer's workflow.** The tooling is general — it reads frontmatter, headings and wikilinks — but the note templates come from one person's practice. Change them. Nothing in `server.py` requires the specific wording of a section, only the bits above.
+- **Contradictions are resolved by date, not machinery.** The newest dated entry wins; the current-state line at the top of `Vibe & Direction` is the truth; the `Decisions Log` is history. If an agent spots a contradiction it can't resolve, it should flag it rather than pick.
+- **Token cost is real.** Notes grow long over months. The tools read in slices (the dashboard trims sections), so an agent should search and read dashboards rather than loading whole notes.
+- **Single user, single vault.** There is no auth and no sync; put the folder wherever you like and sync it with your own tools.
+
+## Requirements
+
+Python 3.11+ and the `mcp` Python library (`pip install -r requirements.txt`). Tested on macOS and Linux.
+
+## Tests
+
+```bash
+.venv/bin/python tests.py
 ```
 
-Works with any agent that supports MCP: Claude Desktop, Hermes, OpenClaw, and anything that speaks JSON-RPC over stdio.
-
-## Architecture
-
-The server is intentionally a single file. No framework dependencies beyond the `mcp` library. Design principles:
-
-- **Read-only by default** — writes require explicit opt-in (`CREATIVE_MEMORY_READ_ONLY=false`)
-- **Backup on write** — modifies nothing without creating a `.bak` file first
-- **Path-safe** — all paths are resolved relative to the vault root; path traversal is blocked
-- **No cloud dependency** — everything is local. Your vault is the database.
-- **Agent-agnostic** — pure MCP protocol, no framework-specific imports
-
-The vault is plain markdown with YAML frontmatter. No database, no proprietary format. Human-readable, Git-friendly, Syncthing-friendly.
-
-## Related Projects
-
-- [Coherence Drift Benchmark](https://github.com/elfvvv10/coherence-drift-benchmark) — measures agent memory persistence. The Creative Memory architecture was validated against this benchmark.
-- **Creative Memory North Star** — the design vision this server implements (local-first, write-once log, provenance chain, intention tracking)
+48 tests covering the vault graph, parsing, and the tool handlers against a temporary vault.
 
 ## License
 

@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Creative Memory MCP Server — Phase 1: Core Tools.
+"""Creative Memory MCP Server.
 
-A domain-specific MCP server that wraps the creative vault, giving an AI agent
-creative-memory superpowers: track dashboards, session capture, link-graph
-intelligence, cross-track search, and creative status.
+A domain-specific MCP server that wraps a folder of markdown notes — a
+producer's creative vault — and gives an AI agent a read/write memory over it:
+track dashboards, session capture, link-graph intelligence, cross-track search,
+pattern tracking, intentions, constraints, and session timing.
 
-Phase 1 delivers: read_track_dashboard, write_capture_session, read_link_graph,
-read_backlinks, read_search_vault, read_creative_status.
+Everything lives in plain markdown files. The vault is the database; the server
+only reads and writes the notes. 22 tools, MCP over stdio.
 """
 
 import os
+import sys
 import json
 import re
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta
 from collections import defaultdict
 
 from mcp.server import Server
@@ -33,6 +35,20 @@ if not VAULT_PATH.exists():
         f"Vault path does not exist: {VAULT_PATH}\n"
         "Set CREATIVE_MEMORY_VAULT_PATH to a valid Obsidian vault."
     )
+
+# ── Shared session metrics (single source of truth) ──────────────────────────
+# session_metrics.py lives in _server/ (the shared layer). server.py may be
+# executed from _server/ or _server/creative-memory-mcp/, so shim sys.path.
+# session_metrics.py ships next to this file; older layouts kept it in
+# <vault>/_server/. Use whichever exists.
+_HERE = Path(__file__).resolve().parent
+_SHARED = VAULT_PATH / "_server"
+for _cand in (_HERE, _SHARED):
+    if (_cand / "session_metrics.py").exists():
+        if str(_cand) not in sys.path:
+            sys.path.insert(0, str(_cand))
+        break
+from session_metrics import compute_momentum, last_worked, session_dates  # noqa: E402
 
 
 def _resolve_vault_path(relative: str) -> Path:
@@ -85,6 +101,26 @@ def _note_type(folder: str) -> str:
     return "note"
 
 
+def _note_title(text: str, fallback: str = "") -> str:
+    """Display title for a note: frontmatter `title:` -> first `# ` heading -> fallback.
+
+    Notes that open with a `---` frontmatter fence have no heading on line 1, so taking
+    the first line as the title renders them as "---".
+    """
+    m = re.search(r"^title:\s*(.+?)\s*$", text, re.MULTILINE)
+    if m:
+        t = m.group(1).strip().strip("\"'")
+        if t and t != "---":
+            return t
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("# ") and not s.startswith("## "):
+            t = s[2:].strip()
+            if t:
+                return t
+    return fallback
+
+
 class VaultGraph:
     """Parse all wikilinks into a directed graph with typed nodes."""
 
@@ -119,12 +155,11 @@ class VaultGraph:
                 continue
 
             # Node entry
-            first_line = text.split("\n")[0].lstrip("# ").strip()
             mtime = datetime.fromtimestamp(f.stat().st_mtime)
             ntype = _note_type(folder)
 
             self.nodes[rel] = {
-                "title": first_line or f.stem,
+                "title": _note_title(text, f.stem),
                 "folder": folder if folder else "(root)",
                 "type": ntype,
                 "mtime": mtime.isoformat(),
@@ -164,7 +199,7 @@ class VaultGraph:
         for stem, rel in self._stem_index.items():
             if stem.lower() == target.lower():
                 return rel
-            # e.g. "26051" matches "26051-dreamstates"
+            # e.g. "26051" matches "26051-example-track"
             if stem.startswith(target + "-") or stem.startswith(target):
                 if rel.startswith("track-notes/"):
                     return rel
@@ -326,11 +361,33 @@ _INLINE_META_RE = re.compile(r"\*\*([^*]+?):\*\*\s*(.+)")
 
 
 def _parse_inline_metadata(text: str) -> dict[str, str]:
-    """Parse **Key:** Value style metadata lines."""
+    """Parse metadata from YAML frontmatter and **Key:** Value inline blocks.
+
+    One parser for track metadata.
+    YAML frontmatter (between --- markers) is parsed first; inline **Key:**
+    overrides (track notes like 26051 store status/started inline, while
+    newer notes like 26073 use YAML frontmatter — both must resolve).
+    """
     meta: dict[str, str] = {}
+
+    # 1. Parse YAML frontmatter blocks (there may be multiple --- ... --- pairs)
+    yaml_blocks = re.finditer(r'^---\n(.*?)\n---', text, re.DOTALL | re.MULTILINE)
+    for yaml_match in yaml_blocks:
+        yaml_block = yaml_match.group(1)
+        for line in yaml_block.split('\n'):
+            line = line.strip()
+            if ':' in line and not line.startswith('- ') and not line.startswith('#'):
+                key, _, val = line.partition(':')
+                key = key.strip().lower().replace(' ', '_')
+                val = val.strip().strip('"\'')
+                if key and val and key not in ('tags', 'title', 'track_id'):
+                    meta[key] = val
+
+    # 2. Parse inline **Key:** Value (overrides YAML if present)
     for m in _INLINE_META_RE.finditer(text):
         key = m.group(1).strip().lower().replace(" ", "_")
         meta[key] = m.group(2).strip()
+
     return meta
 
 
@@ -566,11 +623,10 @@ def _handle_read_creative_status(g: VaultGraph) -> str:
                 text = f.read_text()
             except Exception:
                 continue
-            first_line = text.split("\n")[0].lstrip("# ").strip()
             meta = _parse_inline_metadata(text)
             tracks.append({
                 "id": f.stem,
-                "title": first_line or f.stem,
+                "title": _note_title(text, f.stem),
                 "path": str(f.relative_to(VAULT_PATH)),
                 "status": meta.get("status", "Unknown"),
                 "key": meta.get("key", ""),
@@ -691,7 +747,7 @@ def _handle_read_track_dashboard(g: VaultGraph, arguments: dict) -> str:
         "key": _with_provenance("key", metadata.get("key", "Unknown")),
         "bpm": _with_provenance("bpm", metadata.get("bpm", "")),
         "genre": _with_provenance("genre", metadata.get("genre", "")),
-        "started": metadata.get("started", ""),
+        "started": metadata.get("started") or metadata.get("created", ""),
         "vibe_direction": sections.get("Vibe & Direction", "")[:500],
         "arrangement_sketch": sections.get("Arrangement Sketch", "")[:500],
         "sound_design": sections.get("Sound Design", "")[:500],
@@ -727,7 +783,7 @@ def _handle_read_track_dashboard(g: VaultGraph, arguments: dict) -> str:
         "session": session,
         # ── Backward-compatible flat fields ──
         "track_id": Path(track_path).stem,
-        "title": sections.get("_preamble", "").split("\n")[0].lstrip("# ").strip(),
+        "title": _note_title(text, Path(track_path).stem),
         "path": track_path,
         "status": _flat_val(identity["status"]),
         "key": _flat_val(identity["key"]),
@@ -856,6 +912,10 @@ def _handle_read_search_vault(g: VaultGraph, arguments: dict) -> str:
         end = min(len(full_text), idx + len(query) + 60)
         excerpt = "…" + full_text[start:end].replace("\n", " ").strip() + "…"
 
+        # Extract constraint_type from frontmatter (default: "lesson")
+        fm = _parse_yaml_frontmatter(full_text)
+        constraint_type = fm.get("constraint_type", "lesson")
+
         results.append({
             "path": rel,
             "title": node["title"],
@@ -863,6 +923,7 @@ def _handle_read_search_vault(g: VaultGraph, arguments: dict) -> str:
             "folder": node["folder"],
             "score": score,
             "excerpt": excerpt,
+            "constraint_type": constraint_type,
         })
 
     results.sort(key=lambda r: (-r["score"], r["path"]))
@@ -963,6 +1024,10 @@ def _handle_write_capture_session(g: VaultGraph, arguments: dict) -> str:
     except Exception as e:
         return json.dumps({"error": f"Cannot write to {track_path}: {e}"})
 
+    # Clear the capture_pending flag so the agent knows the session was
+    # persisted. Best-effort — skip if session-state file is absent.
+    _write_session_state(track_id, capture_pending=False)
+
     return json.dumps({
         "ok": True,
         "track_path": track_path,
@@ -970,6 +1035,118 @@ def _handle_write_capture_session(g: VaultGraph, arguments: dict) -> str:
         "type": session_type,
         "detected_patterns": detected_patterns,
         "message": f"Session captured to {track_path}.",
+    }, indent=2)
+
+
+def _write_session_state(track_id: str, *, capture_pending: bool) -> None:
+    """Write meta/session-state.json — lightweight capture-needed marker.
+
+    Decoupled from the timer so informal sessions (no timer started) still
+    get orphan-detection coverage.  Best-effort — errors are silent.
+    """
+    (VAULT_PATH / "meta").mkdir(parents=True, exist_ok=True)
+    try:
+        (VAULT_PATH / "meta" / "session-state.json").write_text(
+            json.dumps({
+                "track_id": track_id,
+                "capture_pending": capture_pending,
+                "since": datetime.now().isoformat(),
+            }, indent=2)
+        )
+    except Exception:
+        pass
+
+
+def _check_orphan_session() -> str | None:
+    """Return a warning string if a previous session was never captured."""
+    state_file = VAULT_PATH / "meta" / "session-state.json"
+    if not state_file.exists():
+        return None
+    try:
+        state = json.loads(state_file.read_text())
+        if state.get("capture_pending"):
+            orphan_track = state.get("track_id", "unknown")
+            return (
+                f"⚠️ Unsaved session for [{orphan_track}] — "
+                f"capture before starting new? (Use write_capture_session)"
+            )
+    except Exception:
+        pass
+    return None
+
+
+def _handle_mark_session_pending(g: VaultGraph, arguments: dict) -> str:
+    """Mark that a session needs capturing — no timer required.
+
+    For informal sessions where the producer says 'I just worked on X' without
+    ever starting a timer.  Sets meta/session-state.json so the orphan
+    detection safety net can fire if write_capture_session is never called.
+
+    If called when a capture is already pending for a different track,
+    the response includes a warning so the agent can reconcile.
+    """
+    track = arguments["track"]
+    track_path = g.find_track(track)
+    track_id = Path(track_path).stem if track_path else track
+
+    # Check for existing orphan
+    orphan_warning = _check_orphan_session()
+
+    _write_session_state(track_id, capture_pending=True)
+
+    result = {
+        "status": "marked",
+        "track_id": track_id,
+        "capture_pending": True,
+        "message": (
+            f"Session capture pending for [{track_id}]. "
+            f"Call write_capture_session to persist."
+        ),
+    }
+    if orphan_warning:
+        result["warning"] = orphan_warning
+    return json.dumps(result, indent=2)
+
+
+def _handle_log_session(g: VaultGraph, arguments: dict) -> str:
+    """Append a lightweight session-log entry to meta/session-log.md.
+
+    Designed for the post-session handoff between Main Hermes and Linux
+    Hermes.  3-5 bullet points covering: what worked, what didn't, what
+    surprised us, anything a collaborator should know.  No narrative — short
+    bullets the Linux side can scan in seconds.
+    """
+    track = arguments.get("track", "")
+    bullets = arguments.get("bullets", "")
+
+    if not bullets.strip():
+        return json.dumps({"error": "bullets is required"}, indent=2)
+
+    log_path = VAULT_PATH / "meta" / "session-log.md"
+    (VAULT_PATH / "meta").mkdir(parents=True, exist_ok=True)
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    now_time = datetime.now().strftime("%H:%M")
+
+    # Build entry
+    header = f"## {today} {now_time}"
+    if track:
+        track_path = g.find_track(track)
+        track_id = Path(track_path).stem if track_path else track
+        header += f" — {track_id}"
+
+    entry = f"\n\n{header}\n\n{bullets.strip()}\n"
+
+    try:
+        existing = log_path.read_text() if log_path.exists() else ""
+        log_path.write_text(existing.rstrip() + entry)
+    except Exception as e:
+        return json.dumps({"error": f"Cannot write session log: {e}"})
+
+    return json.dumps({
+        "ok": True,
+        "appended_to": "meta/session-log.md",
+        "entry_header": header,
     }, indent=2)
 
 
@@ -1021,7 +1198,7 @@ def _get_all_track_metadata(g: VaultGraph) -> list[dict]:
             "title": node["title"],
             "status": meta.get("status", "Unknown"),
             "key": meta.get("key", ""),
-            "started": meta.get("started", ""),
+            "started": meta.get("started") or meta.get("created", ""),
             "last_worked": meta.get("last_worked", ""),
             "last_modified": node["mtime"],
         })
@@ -1357,7 +1534,7 @@ def _handle_read_suggest_links(g: VaultGraph, arguments: dict) -> str:
         confidence = 0
         match_type = ""
 
-        # Exact hyphenated stem match (e.g. "marching-groove-pocket")
+        # Exact hyphenated stem match (e.g. "example-pattern-stem")
         if stem_lower in text_lower:
             confidence = 90
             match_type = "exact_stem"
@@ -1454,6 +1631,111 @@ def _handle_read_suggest_links(g: VaultGraph, arguments: dict) -> str:
 # ═══════════════════════════════════════════════════════════════════════
 # Phase 3 Handlers — Guidance & Intelligence
 # ═══════════════════════════════════════════════════════════════════════
+
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Session Timer Handlers
+# ═══════════════════════════════════════════════════════════════════════
+
+def _handle_start_session_timer(g: VaultGraph, arguments: dict) -> str:
+    """Start a session timer for a track. Writes meta/session-timer.json.
+
+    Creates a small state file with start time, planned duration, and track ID.
+    Companion to check_session_timer — together they give session-level time
+    awareness without background processes.
+
+    Also writes meta/session-state.json (capture_pending=true) so the orphan-
+    detection safety net works regardless of whether the timer was started.
+    The timer file is deliberately tiny (~200 bytes) — it's a pointer, not a log.
+    """
+    track = arguments["track"]
+    duration_minutes = int(arguments.get("duration_minutes", 15))
+
+    # Resolve track ID
+    track_path = g.find_track(track)
+    track_id = Path(track_path).stem if track_path else track
+
+    # Check for orphaned capture from a previous session
+    orphan_warning = _check_orphan_session()
+
+    now = datetime.now()
+    timer_data = {
+        "track_id": track_id,
+        "started_at": now.isoformat(),
+        "planned_minutes": duration_minutes,
+    }
+
+    # Ensure meta/ exists
+    (VAULT_PATH / "meta").mkdir(parents=True, exist_ok=True)
+    (VAULT_PATH / "meta" / "session-timer.json").write_text(
+        json.dumps(timer_data, indent=2)
+    )
+
+    # Also mark session-state: a capture is pending for this track
+    _write_session_state(track_id, capture_pending=True)
+
+    ends_at = now + timedelta(minutes=duration_minutes)
+    result = {
+        "status": "started",
+        "track_id": track_id,
+        "started_at": now.strftime("%H:%M:%S"),
+        "planned_minutes": duration_minutes,
+        "ends_at": ends_at.strftime("%H:%M:%S"),
+    }
+    if orphan_warning:
+        result["warning"] = orphan_warning
+    return json.dumps(result, indent=2)
+
+
+def _handle_check_session_timer(g: VaultGraph, arguments: dict) -> str:
+    """Check the current session timer state.
+
+    Reads meta/session-timer.json and computes elapsed vs planned.
+    Returns a human-readable status: 'active' (plenty of time),
+    'ending' (≤3 min remaining), or 'over' (past planned duration).
+
+    If no timer is running, returns running=false with a helpful message.
+    """
+    timer_file = VAULT_PATH / "meta" / "session-timer.json"
+
+    if not timer_file.exists():
+        return json.dumps({
+            "running": False,
+            "message": (
+                "No session timer is running. "
+                "Use start_session_timer to begin one."
+            ),
+        }, indent=2)
+
+    timer_data = json.loads(timer_file.read_text())
+    started_at = datetime.fromisoformat(timer_data["started_at"])
+    planned_minutes = timer_data.get("planned_minutes", 15)
+    track_id = timer_data.get("track_id", "unknown")
+
+    now = datetime.now()
+    elapsed = now - started_at
+    elapsed_minutes = round(elapsed.total_seconds() / 60, 1)
+    remaining_minutes = round(planned_minutes - elapsed_minutes, 1)
+    over_by = round(max(0, elapsed_minutes - planned_minutes), 1)
+
+    if over_by > 0:
+        status = "over"
+    elif remaining_minutes <= 3:
+        status = "ending"
+    else:
+        status = "active"
+
+    return json.dumps({
+        "running": True,
+        "track_id": track_id,
+        "started_at": started_at.strftime("%H:%M:%S"),
+        "elapsed_minutes": elapsed_minutes,
+        "planned_minutes": planned_minutes,
+        "remaining_minutes": max(0, remaining_minutes),
+        "over_by_minutes": over_by if over_by > 0 else 0,
+        "status": status,
+    }, indent=2)
 
 
 def _handle_read_creativity_streak(g: VaultGraph, arguments: dict) -> str:
@@ -1962,6 +2244,204 @@ def _handle_resolve_intention(g: VaultGraph, arguments: dict) -> str:
     }, indent=2)
 
 
+# ═══════════════════════════════════════════════════════════════════════
+# Constraint System — ackshually's lesson-vs-constraint distinction
+# ═══════════════════════════════════════════════════════════════════════
+# Source: Moltbook findings #90, #91 (ackshually, June 2026)
+# "Memory stores the lesson. Constraint makes the lesson spendable."
+# A lesson requires interpretation; a constraint prevents repetition.
+
+
+def _scan_constraints() -> list[dict]:
+    """Scan the vault for constraint notes.
+
+    A constraint note has ``constraint_type: constraint`` in YAML frontmatter.
+    Returns list of constraints with metadata, sorted by scope then title.
+    """
+    results: list[dict] = []
+
+    # Primary location: constraints/ folder
+    constraints_dir = VAULT_PATH / "constraints"
+    search_dirs = [constraints_dir] if constraints_dir.exists() else []
+    # Also scan other dirs for inline constraints
+    for d in ["track-notes", "production-flows", "references", "stylistic-notes"]:
+        dp = VAULT_PATH / d
+        if dp.exists():
+            search_dirs.append(dp)
+
+    seen_slugs: set[str] = set()
+
+    for search_dir in search_dirs:
+        for f in sorted(search_dir.rglob("*.md")):
+            try:
+                text = f.read_text()
+            except Exception:
+                continue
+
+            fm = _parse_yaml_frontmatter(text)
+            if fm.get("constraint_type") != "constraint":
+                continue
+
+            slug = f.stem
+            if slug in seen_slugs:
+                continue
+            seen_slugs.add(slug)
+
+            # Extract body (after frontmatter)
+            body_start = text.find("---", 3)
+            body = text[body_start + 3:].strip() if body_start != -1 else ""
+            if body.startswith("---"):
+                body = body[3:].strip()
+
+            # Preview: first non-empty, non-heading line
+            preview = ""
+            for bline in body.split("\n"):
+                stripped = bline.strip()
+                if stripped and not stripped.startswith("#"):
+                    preview = stripped[:200]
+                    break
+
+            wikilinks = _WIKILINK_RE.findall(text)
+
+            results.append({
+                "path": str(f.relative_to(VAULT_PATH)),
+                "title": f.stem,
+                "scope": fm.get("scope", "global"),
+                "status": fm.get("status", "active"),
+                "created": fm.get("created", ""),
+                "author": fm.get("author", ""),
+                "related_notes": fm.get("related_notes", ""),
+                "preview": preview,
+                "wikilinks": wikilinks,
+            })
+
+    # Sort: active first, then by scope, then by title
+    def _sort_key(item: dict) -> tuple:
+        status_order = {"active": 0, "draft": 1, "deprecated": 3}
+        scope_order = {"track": 0, "project": 1, "global": 2}
+        return (
+            status_order.get(item["status"], 2),
+            scope_order.get(item["scope"], 3),
+            item["title"],
+        )
+
+    results.sort(key=_sort_key)
+    return results
+
+
+def _handle_read_constraints(g: VaultGraph, arguments: dict) -> str:
+    """Read all constraints from the vault.
+
+    Optional filters: ``scope`` (track, project, global, all),
+    ``status`` (active, draft, deprecated, all).
+    Defaults to all active constraints.
+    """
+    scope_filter = arguments.get("scope", "all").lower()
+    status_filter = arguments.get("status", "active").lower()
+    all_constraints = _scan_constraints()
+
+    if scope_filter != "all":
+        all_constraints = [c for c in all_constraints
+                           if c["scope"] == scope_filter]
+
+    if status_filter != "all":
+        all_constraints = [c for c in all_constraints
+                           if c["status"] == status_filter]
+
+    by_scope: dict[str, list[dict]] = defaultdict(list)
+    for c in all_constraints:
+        by_scope[c["scope"]].append(c)
+
+    return json.dumps({
+        "total": len(all_constraints),
+        "by_scope": {s: len(cs) for s, cs in by_scope.items()},
+        "constraints": all_constraints,
+        "checked_at": datetime.now().isoformat(),
+    }, indent=2)
+
+
+def _handle_write_constraint(g: VaultGraph, arguments: dict) -> str:
+    """Create a new constraint note in the vault's constraints/ directory.
+
+    A constraint is an executable rule — it prevents repetition of known
+    mistakes rather than just documenting them. Contrast with a lesson
+    (default note type), which stores knowledge requiring interpretation.
+
+    Source: Moltbook findings #90, #91 (ackshually, June 2026).
+
+    Required: ``title``. Optional: ``description``, ``scope``
+    (track/project/global, default: global), ``related_notes``
+    (comma-separated track IDs or note names), ``author`` (default: hermes).
+    """
+    if READ_ONLY:
+        return json.dumps({
+            "error": "Server is in read-only mode. "
+            "Set CREATIVE_MEMORY_READ_ONLY=false to enable writes."
+        })
+
+    title = arguments.get("title", "").strip()
+    description = arguments.get("description", "").strip()
+    scope = arguments.get("scope", "global")
+    related_notes = arguments.get("related_notes", "")
+    author = arguments.get("author", "hermes")
+
+    if not title:
+        return json.dumps({"error": "title is required"})
+
+    # Generate filename slug from title
+    slug = re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')
+    if not slug:
+        return json.dumps({"error": "Could not generate valid filename from title"})
+
+    constraints_dir = VAULT_PATH / "constraints"
+    constraints_dir.mkdir(parents=True, exist_ok=True)
+
+    f = constraints_dir / f"{slug}.md"
+    if f.exists():
+        return json.dumps({
+            "error": f"A constraint with slug '{slug}' already exists. "
+            f"Use a different title or update the existing one.",
+            "existing_path": str(f.relative_to(VAULT_PATH)),
+        })
+
+    now_iso = datetime.now().isoformat()
+
+    # Build frontmatter
+    fm_lines = [
+        "---",
+        "constraint_type: constraint",
+        f"scope: {scope}",
+        "status: active",
+        f"created: {now_iso}",
+        f"author: {author}",
+    ]
+    if related_notes:
+        fm_lines.append(f"related_notes: {related_notes}")
+    fm_lines.append("---")
+
+    # Build body
+    body_lines = [f"# {title}"]
+    if description:
+        body_lines.append("")
+        body_lines.append(description)
+
+    content = "\n".join(fm_lines) + "\n\n" + "\n".join(body_lines) + "\n"
+
+    try:
+        f.write_text(content)
+    except Exception as e:
+        return json.dumps({"error": f"Cannot write to {f}: {e}"})
+
+    return json.dumps({
+        "ok": True,
+        "path": str(f.relative_to(VAULT_PATH)),
+        "slug": slug,
+        "title": title,
+        "scope": scope,
+        "message": f"Constraint '{title}' created at constraints/{slug}.md. Scope: {scope}.",
+    }, indent=2)
+
+
 def _handle_read_next_actions(g: VaultGraph, arguments: dict) -> str:
     """Momentum-first next-actions engine. Thinks like a producer, not a PM."""
     track_filter = arguments.get("track", "")
@@ -1985,43 +2465,34 @@ def _handle_read_next_actions(g: VaultGraph, arguments: dict) -> str:
         sections = _extract_sections(text)
         meta = _parse_inline_metadata(text)
 
-        # ── Momentum ──
-        last_worked_str = t.get("last_worked", "")
-        days_since = None
-        if last_worked_str:
-            try:
-                last_date = datetime.strptime(last_worked_str.split(" —")[0].split(";")[0].strip(), "%Y-%m-%d")
-                days_since = (now - last_date).days
-            except ValueError:
-                pass
-
-        # Count sessions (reflections + notes)
-        session_count = 0
-        for heading in sections:
-            if heading.lower().startswith("session reflection") or heading.lower().startswith("session note"):
-                session_count += 1
-
-        # Momentum scoring
-        momentum_score = 0
-        momentum_label = "cold"
-        if days_since is not None:
-            if days_since <= 1:
-                momentum_score = 90
-                momentum_label = "hot — worked on today/yesterday"
-            elif days_since <= 3:
-                momentum_score = 70
-                momentum_label = f"warm — last worked {days_since}d ago"
-            elif days_since <= 7:
-                momentum_score = 40
-                momentum_label = f"cooling — last worked {days_since}d ago"
-            else:
-                momentum_score = 10
-                momentum_label = f"cold — last worked {days_since}d ago"
+        # ── Momentum (canonical shared logic — session_metrics.py) ──
+        dates = session_dates(text)
+        session_count = len(dates)
+        momentum = compute_momentum(dates, status=meta.get("status", ""))
+        days_since = momentum["days_since_last"]
+        momentum_score = momentum["score"]
+        momentum_label = momentum["label"]
+        momentum_tier = momentum["tier"]
+        derived_last = last_worked(dates)
 
         # ── Bottleneck detection ──
         bottleneck = ""
         stalled = False
         next_prompts = sections.get("Next Session Prompts", "")
+
+        # ── Parking Lot ──
+        # Surface deferred items so they don't get forgotten.
+        # Future: phase-tag items (composition/arrangement/mixdown/mastering)
+        # so the system can auto-surface relevant items on phase transition.
+        parking_text = sections.get("Parking Lot", "")
+        parking_items: list[str] = []
+        if parking_text:
+            for line in parking_text.split("\n"):
+                stripped = line.strip()
+                if stripped.startswith("- ") or stripped.startswith("* "):
+                    parking_items.append(stripped[2:])
+                elif stripped and stripped[0].isdigit() and ". " in stripped[:4]:
+                    parking_items.append(stripped.split(". ", 1)[1])
 
         # Check if the same issue appears across multiple session reflections
         reflection_texts: list[str] = []
@@ -2074,7 +2545,10 @@ def _handle_read_next_actions(g: VaultGraph, arguments: dict) -> str:
                         })
 
         # ── Build action entry ──
-        priority = momentum_score
+        # Priority ordinal preserves the old 0-100 ordering semantics:
+        # hot=90, warm=70, cooling=40, cold=10, unworked=0
+        _TIER_PRIORITY = {"hot": 90, "warm": 70, "cooling": 40, "cold": 10, "unworked": 0}
+        priority = _TIER_PRIORITY[momentum_tier]
         if stalled:
             priority += 20  # Stalled tracks need attention too
         if bottleneck:
@@ -2085,27 +2559,35 @@ def _handle_read_next_actions(g: VaultGraph, arguments: dict) -> str:
             "title": t["title"],
             "status": t["status"],
             "key": t.get("key", ""),
-            "last_worked": t.get("last_worked", ""),
+            "last_worked": derived_last or t.get("last_worked", ""),
             "session_count": session_count,
             "momentum": {
                 "score": momentum_score,
+                "tier": momentum_tier,
                 "label": momentum_label,
+                "sessions_7d": momentum["sessions_7d"],
+                "sessions_14d": momentum["sessions_14d"],
                 "days_since_last_session": days_since,
             },
             "bottleneck": bottleneck if bottleneck else None,
             "stalled": stalled,
             "next_prompt_preview": next_prompts[:200] if next_prompts else "",
+            "parking_lot": {
+                "count": len(parking_items),
+                "items": parking_items[:10],  # top 10; full list via read_track_dashboard
+                "has_items": len(parking_items) > 0,
+            },
             "cross_track_opportunities": cross_track_suggestions[:3],
             "recommendation": "",
         }
 
         # ── Generate recommendation ──
-        if momentum_score >= 70 and not stalled:
+        if momentum_tier in ("hot", "warm") and not stalled:
             action["recommendation"] = (
                 f"🔥 Hot momentum on {t['id']}. Strike while it's fresh — "
                 f"this is your highest-energy track right now."
             )
-        elif momentum_score >= 70 and stalled:
+        elif momentum_tier in ("hot", "warm") and stalled:
             action["recommendation"] = (
                 f"⚡ {t['id']} has energy but is stuck on: {bottleneck}. "
                 f"Consider a focused session on just this one thing."
@@ -2115,14 +2597,15 @@ def _handle_read_next_actions(g: VaultGraph, arguments: dict) -> str:
                 f"🔧 {t['id']} is stalled on: {bottleneck}. "
                 f"Try a fresh approach — reference tracks, tutorial, or a constraint exercise."
             )
-        elif momentum_score >= 40:
+        elif momentum_tier == "cooling":
             action["recommendation"] = (
                 f"📡 {t['id']} is cooling but has {session_count} session(s) of history. "
                 f"Good candidate if you want to pick up where you left off."
             )
         else:
             action["recommendation"] = (
-                f"❄️ {t['id']} is cold ({days_since}d since last session). "
+                f"❄️ {t['id']} is cold "
+                f"({days_since}d since last session). "
                 f"Only open it if something specific is pulling you back."
             )
 
@@ -2182,7 +2665,7 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "track": {
                         "type": "string",
-                        "description": "Track ID, name, or partial match (e.g. '26051', '26051-dreamstates', 'dreamstates').",
+                        "description": "Track ID, name, or partial match (e.g. '26051', '26051-example-track', 'example-track').",
                     }
                 },
                 "required": ["track"],
@@ -2227,7 +2710,7 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "note_path": {
                         "type": "string",
-                        "description": "Path to the target note (e.g. 'references/marching-groove-pocket.md'). Also accepts just the note stem.",
+                        "description": "Path to the target note (e.g. 'references/example-reference.md'). Also accepts just the note stem.",
                     }
                 },
                 "required": ["note_path"],
@@ -2333,7 +2816,7 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "note_path": {
                         "type": "string",
-                        "description": "Path to the note to analyze (e.g. 'track-notes/26051-dreamstates.md').",
+                        "description": "Path to the note to analyze (e.g. 'track-notes/26051-example-track.md').",
                     },
                     "auto_fix": {
                         "type": "boolean",
@@ -2377,6 +2860,86 @@ async def list_tools() -> list[Tool]:
                 "required": [],
             },
         ),
+        # ── Session Timer ──
+        Tool(
+            name="start_session_timer",
+            description=(
+                "Start a session timer for a track. Writes a small state file to "
+                "meta/session-timer.json with start time, planned duration, and "
+                "track ID. Call this at the beginning of a creative session. "
+                "Returns the timer state so you can confirm it started correctly."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "track": {
+                        "type": "string",
+                        "description": "Track ID or name (e.g. '26051', 'example-track').",
+                    },
+                    "duration_minutes": {
+                        "type": "integer",
+                        "description": "Planned session length in minutes (default: 15).",
+                    },
+                },
+                "required": ["track"],
+            },
+        ),
+        Tool(
+            name="check_session_timer",
+            description=(
+                "Check the current session timer. Returns elapsed time, remaining "
+                "time, and whether the planned duration has been exceeded. "
+                "Call this at natural transition points during a session — when "
+                "the producer pauses, when wrapup is approaching, or when asked "
+                "'how's the time?'. If no timer is running, returns a clear message."
+            ),
+            inputSchema={"type": "object", "properties": {}, "required": []},
+        ),
+        Tool(
+            name="mark_session_pending",
+            description=(
+                "Mark that a session capture is pending — no timer required. "
+                "For informal sessions where the producer says 'I just worked on X' "
+                "without ever starting a timer. Sets a lightweight session-state flag "
+                "so the orphan-detection safety net works even for timer-less sessions. "
+                "If a capture is already pending for a different track, the response "
+                "includes a warning so the agent can reconcile before marking."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "track": {
+                        "type": "string",
+                        "description": "Track ID or name (e.g. '26051', 'example-track').",
+                    },
+                },
+                "required": ["track"],
+            },
+        ),
+        Tool(
+            name="log_session",
+            description=(
+                "Append a lightweight session-log entry to meta/session-log.md. "
+                "Call this after every creative session — 3-5 bullet points: "
+                "what worked, what didn't, surprises, things a collaborator should "
+                "know. Keeps the Linux side informed without needing full bridge "
+                "notes for every session. Track ID is optional but recommended."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "track": {
+                        "type": "string",
+                        "description": "Optional track ID or name this session was about.",
+                    },
+                    "bullets": {
+                        "type": "string",
+                        "description": "3-5 bullet points, one per line. Short and signal-only.",
+                    },
+                },
+                "required": ["bullets"],
+            },
+        ),
         # ── Pillar Zero ──
         Tool(
             name="read_intentions",
@@ -2418,7 +2981,7 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "track": {
                         "type": "string",
-                        "description": "Track ID or name (e.g. '26051', 'dreamstates').",
+                        "description": "Track ID or name (e.g. '26051', 'example-track').",
                     },
                     "content": {
                         "type": "string",
@@ -2490,6 +3053,74 @@ async def list_tools() -> list[Tool]:
             },
         ))
 
+    # ── Constraint System ──
+    tools.append(
+        Tool(
+            name="read_constraints",
+            description=(
+                "Read all constraints from the vault. A constraint is an executable rule "
+                "that prevents repetition of known mistakes (vs a lesson, which stores "
+                "knowledge requiring interpretation). Constraints live in constraints/ "
+                "with ``constraint_type: constraint`` frontmatter. Optional filters: "
+                "scope (track/project/global/all), status (active/draft/deprecated/all). "
+                "Defaults to all active constraints. Source: aeckshually's jurisdiction "
+                "rules (Moltbook findings #90, #91, June 2026)."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "scope": {
+                        "type": "string",
+                        "description": "Filter by scope: 'track', 'project', 'global', or 'all' (default: 'all').",
+                    },
+                    "status": {
+                        "type": "string",
+                        "description": "Filter by status: 'active', 'draft', 'deprecated', or 'all' (default: 'active').",
+                    },
+                },
+                "required": [],
+            },
+        ))
+    tools.append(
+        Tool(
+            name="write_constraint",
+            description=(
+                "Create a new constraint note in constraints/. A constraint is an "
+                "executable rule — it changes downstream behavior, not just informs it. "
+                "Example: a groove checklist, a BPM range, a mixing template. "
+                "Required: title. Optional: description, scope (track/project/global), "
+                "related_notes (comma-separated track IDs), author. "
+                "Requires CREATIVE_MEMORY_READ_ONLY=false. "
+                "Source: aeckshually's lesson-vs-constraint distinction (Moltbook #91)."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "Constraint title (e.g. 'Marching Groove Checklist').",
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "The constraint itself — what must be true. Be specific and executable.",
+                    },
+                    "scope": {
+                        "type": "string",
+                        "description": "What this applies to: 'track', 'project', or 'global' (default: 'global').",
+                    },
+                    "related_notes": {
+                        "type": "string",
+                        "description": "Comma-separated track IDs or note names this constraint relates to.",
+                    },
+                    "author": {
+                        "type": "string",
+                        "description": "Who created this constraint (default: 'hermes').",
+                    },
+                },
+                "required": ["title"],
+            },
+        ))
+
     return tools
 
 
@@ -2515,10 +3146,18 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         # Phase 3
         "read_creativity_streak": lambda: _handle_read_creativity_streak(g, arguments),
         "read_next_actions": lambda: _handle_read_next_actions(g, arguments),
+        # Session Timer
+        "start_session_timer": lambda: _handle_start_session_timer(g, arguments),
+        "check_session_timer": lambda: _handle_check_session_timer(g, arguments),
+        "mark_session_pending": lambda: _handle_mark_session_pending(g, arguments),
+        "log_session": lambda: _handle_log_session(g, arguments),
         # Pillar Zero
         "read_intentions": lambda: _handle_read_intentions(g, arguments),
         "write_intention": lambda: _handle_write_intention(g, arguments),
         "resolve_intention": lambda: _handle_resolve_intention(g, arguments),
+        # Constraint System
+        "read_constraints": lambda: _handle_read_constraints(g, arguments),
+        "write_constraint": lambda: _handle_write_constraint(g, arguments),
     }
 
     handler = handlers.get(name)

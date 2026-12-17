@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for the Creative Memory MCP server.
 
-Run: cd ~/creative-memory-mcp && .venv/bin/python tests.py
+Run: .venv/bin/python tests.py (from the repo root)
 """
 
 import json
@@ -14,7 +14,7 @@ from datetime import datetime
 # We need to import server.py but it reads VAULT_PATH from env at import time.
 # Create a temp vault for tests.
 
-_test_dir = tempfile.mkdtemp(prefix="cmcp_test_")
+_test_dir = os.path.realpath(tempfile.mkdtemp(prefix="cmcp_test_"))  # realpath: macOS /var -> /private/var symlink breaks path checks
 _test_vault = Path(_test_dir) / "test-vault"
 _test_vault.mkdir()
 
@@ -35,7 +35,7 @@ _test_vault.mkdir()
 
 ## Vibe & Direction
 
-Going for a [[reference-style|reference groove]] feel with heavy sub-bass.
+Going for a [[marching-groove|marching groove]] feel with heavy sub-bass.
 
 ## Sound Design
 
@@ -83,8 +83,8 @@ Used in [[001-test-track|Test Track]].
 """)
 
 # Reference
-(_test_vault / "references" / "reference-style.md").write_text("""\
-# Reference Style
+(_test_vault / "references" / "marching-groove.md").write_text("""\
+# Marching Groove
 
 The north star reference track style.
 """)
@@ -143,17 +143,17 @@ check("find_track by partial", _graph.find_track("test") is not None)
 check("find_track miss", _graph.find_track("nonexistent") is None)
 
 # resolve_target
-resolved = _graph.resolve_target("reference-style")
+resolved = _graph.resolve_target("marching-groove")
 check("resolve_target by stem", resolved is not None,
       f"resolved to {resolved}")
 check("resolve_target miss", _graph.resolve_target("nonexistent") is None)
 
 # backlinks
-bl = _graph.get_backlinks("references/reference-style.md")
+bl = _graph.get_backlinks("references/marching-groove.md")
 check("backlinks count", len(bl) == 1,
       f"got {len(bl)}: {[b['source'] for b in bl]}")
 check("backlinks dedup", len(bl) <= len([e for e in _graph.edges
-      if e["target"] == "reference-style"]),
+      if e["target"] == "marching-groove"]),
       "backlinks should be deduped by source")
 
 # outgoing
@@ -243,7 +243,7 @@ check("link_graph adjacency", len(la["adjacency"]) > 0)
 
 # read_backlinks
 bl2 = json.loads(server._handle_read_backlinks(_graph, {
-    "note_path": "references/reference-style.md"
+    "note_path": "references/marching-groove.md"
 }))
 check("backlinks tool", bl2["incoming_count"] >= 1)
 

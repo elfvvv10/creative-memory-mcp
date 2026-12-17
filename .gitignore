@@ -15,3 +15,7 @@ Thumbs.db
 
 # Testing
 .pytest_cache/
+
+# Backups written by the server before a write
+*.bak
+*.md.bak
