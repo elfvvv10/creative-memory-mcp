@@ -365,8 +365,8 @@ def _parse_inline_metadata(text: str) -> dict[str, str]:
 
     One parser for track metadata.
     YAML frontmatter (between --- markers) is parsed first; inline **Key:**
-    overrides (track notes like 26051 store status/started inline, while
-    newer notes like 26073 use YAML frontmatter — both must resolve).
+    overrides (older notes may store status/started inline, while newer
+    ones use YAML frontmatter — both must resolve).
     """
     meta: dict[str, str] = {}
 
@@ -993,7 +993,7 @@ def _handle_write_capture_session(g: VaultGraph, arguments: dict) -> str:
         f"\n\n## Session Note — {today}\n\n"
         f"{content.strip()}"
         f"{pattern_links}\n"
-        f"\n— Hermes, captured via Creative Memory MCP\n"
+        f"\n— captured via Creative Memory MCP\n"
     )
 
     try:
@@ -1111,10 +1111,10 @@ def _handle_mark_session_pending(g: VaultGraph, arguments: dict) -> str:
 def _handle_log_session(g: VaultGraph, arguments: dict) -> str:
     """Append a lightweight session-log entry to meta/session-log.md.
 
-    Designed for the post-session handoff between Main Hermes and Linux
-    Hermes.  3-5 bullet points covering: what worked, what didn't, what
+    Designed for the post-session handoff to a collaborator or another
+    session.  3-5 bullet points covering: what worked, what didn't, what
     surprised us, anything a collaborator should know.  No narrative — short
-    bullets the Linux side can scan in seconds.
+    bullets a reader can scan in seconds.
     """
     track = arguments.get("track", "")
     bullets = arguments.get("bullets", "")
@@ -2050,7 +2050,7 @@ def _handle_write_intention(g: VaultGraph, arguments: dict) -> str:
     """Create a new intention note in the vault's intentions/ directory.
 
     Required: ``title``. Optional: ``description``, ``due`` (ISO timestamp),
-    ``recurrence`` (once/daily/weekly/reactive), ``author`` (default: hermes).
+    ``recurrence`` (once/daily/weekly/reactive), ``author`` (optional).
 
     Generates a date-stamped filename slug with correct YAML frontmatter.
     """
@@ -2064,7 +2064,7 @@ def _handle_write_intention(g: VaultGraph, arguments: dict) -> str:
     description = arguments.get("description", "").strip()
     due = arguments.get("due", "")
     recurrence = arguments.get("recurrence", "once")
-    author = arguments.get("author", "hermes")
+    author = arguments.get("author", "")
 
     if not title:
         return json.dumps({"error": "title is required"})
@@ -2371,7 +2371,7 @@ def _handle_write_constraint(g: VaultGraph, arguments: dict) -> str:
 
     Required: ``title``. Optional: ``description``, ``scope``
     (track/project/global, default: global), ``related_notes``
-    (comma-separated track IDs or note names), ``author`` (default: hermes).
+    (comma-separated track IDs or note names), ``author`` (optional).
     """
     if READ_ONLY:
         return json.dumps({
@@ -2383,7 +2383,7 @@ def _handle_write_constraint(g: VaultGraph, arguments: dict) -> str:
     description = arguments.get("description", "").strip()
     scope = arguments.get("scope", "global")
     related_notes = arguments.get("related_notes", "")
-    author = arguments.get("author", "hermes")
+    author = arguments.get("author", "")
 
     if not title:
         return json.dumps({"error": "title is required"})
@@ -2922,8 +2922,7 @@ async def list_tools() -> list[Tool]:
                 "Append a lightweight session-log entry to meta/session-log.md. "
                 "Call this after every creative session — 3-5 bullet points: "
                 "what worked, what didn't, surprises, things a collaborator should "
-                "know. Keeps the Linux side informed without needing full bridge "
-                "notes for every session. Track ID is optional but recommended."
+                "know. Track ID is optional but recommended."
             ),
             inputSchema={
                 "type": "object",
@@ -3024,7 +3023,7 @@ async def list_tools() -> list[Tool]:
                     },
                     "author": {
                         "type": "string",
-                        "description": "Who created this intention (default: hermes).",
+                        "description": "Who created this intention (optional).",
                     },
                 },
                 "required": ["title"],
@@ -3114,7 +3113,7 @@ async def list_tools() -> list[Tool]:
                     },
                     "author": {
                         "type": "string",
-                        "description": "Who created this constraint (default: 'hermes').",
+                        "description": "Who created this constraint (optional).",
                     },
                 },
                 "required": ["title"],
