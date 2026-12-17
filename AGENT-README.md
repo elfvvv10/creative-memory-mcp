@@ -61,7 +61,7 @@ Heading: `## Session Note — YYYY-MM-DD` (an en dash, em dash or hyphen all wor
 - **Newest first** in the file. The `write_capture_session` tool appends to the end of the note; that's fine for quick captures. For a full write-up, placing the section at the top of the session list yourself (and updating the `**Last worked:**` stamps) keeps the note readable.
 - A session note records **what happened and what the producer said**. Quote their words where the wording matters. Do not write a debrief they didn't give.
 
-`## Session Reflection — YYYY-MM-DD` is for the producer's answers to a wrap-up (see `prompts/session-wrapup.md`).
+`## Session Reflection — YYYY-MM-DD` is for the producer's answers to a wrap-up (see `prompts/session-wrapup.md`). A wrap-up can run two ways, and the producer chooses on the day: **guided** — you ask the five questions from that file one at a time — or **verbal** — they give a freeform debrief and you pre-populate the five answers from what they said for them to confirm or edit. In both: never answer a question they didn't answer (leave it blank, "not answered"), and if they skip the wrap-up, record "wrap-up declined" in one line rather than writing one.
 
 ### Pattern notes — `production-flows/*.md`
 
@@ -139,7 +139,7 @@ Body: the rule, stated so it can be checked.
 ## House rules
 
 1. **Read before you write.** `read_track_dashboard` first; know what's there before adding to it.
-2. **Record, don't invent.** A session note is what happened and what the producer said. Quote their words. If they didn't answer the wrap-up questions, don't answer them for them — note that the wrap-up wasn't taken.
+2. **Record, don't invent.** A session note is what happened and what the producer said. Quote their words. If they didn't answer the wrap-up questions, don't answer them for them — note that the wrap-up wasn't taken. (The wrap-up can be guided — you ask the five questions — or verbal — they debrief and you pre-populate the five for them to confirm. Either way only their words go in.)
 3. **Date everything.** `## Session Note — YYYY-MM-DD`; dated Decision bullets; a current-state line that says when it was true.
 4. **One session = one calendar day.** Don't create a second heading for the same day and don't count headings as sessions.
 5. **Contradictions are settled by date.** The newest dated entry wins. The current-state line at the top of `Vibe & Direction` is the truth; `Decisions Log` is history. If two statements conflict and the dates don't settle it, *flag it to the producer* — don't quietly pick one.

@@ -40,3 +40,8 @@ Then ask Claude to read `AGENT-README.md` from the repo and start with `read_cre
 ## Windows
 
 Same config shape — use the Windows path to the venv python and the vault, with forward slashes or escaped backslashes. (The server itself is pure Python and cross-platform; it has only been tested on macOS and Linux.)
+
+## Optional: the session skill
+
+**Claude Code:** copy `skills/creative-session/` to `~/.claude/skills/creative-session/SKILL.md`.
+**Claude Desktop:** has no skills folder — paste the same text into a project's instructions, or skip it; the vault prompt at `prompts/session-wrapup.md` covers the wrap-up either way.

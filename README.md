@@ -21,6 +21,7 @@ What it is not: it does not listen to audio (it learns from the words, decisions
 | `session_metrics.py` | Session counting and momentum helpers shared with the server |
 | `tests.py` | 48 unit tests |
 | `vault-starter/` | An empty vault skeleton: folder layout, note templates, one example prompt |
+| `skills/creative-session/` | Optional session-loop skill for agents that support skills (Hermes, Claude Code) — start, capture, guided or verbal wrap-up |
 | `AGENT-README.md` | The guide to hand your agent — conventions, the tools, the house rules. **The most important file.** |
 | `install/` | MCP config snippets: `hermes.md`, `claude.md` |
 | `README.md` | This file |
@@ -39,7 +40,7 @@ cp -r vault-starter ~/creative-vault        # or point at an existing Obsidian v
 Then:
 
 1. Add the server to your agent's MCP config — see `install/hermes.md` or `install/claude.md` — with `CREATIVE_MEMORY_VAULT_PATH` set to your vault.
-2. Ask your agent to **read `AGENT-README.md`** (the file in this repo) and then call `read_creative_status`.
+2. Ask your agent to **read `AGENT-README.md`** (the file in this repo) and then call `read_creative_status`. Optionally copy `skills/creative-session/` into your agent's skills folder (Hermes: `~/.hermes/skills/`; Claude Code: `~/.claude/skills/`).
 3. Start: copy `vault-starter/templates/track-note.md` into `track-notes/` under a name like `YYMMDD-track-name.md` — or just tell your agent what you're working on and let it create the first note from the template guide.
 
 ## The 22 tools

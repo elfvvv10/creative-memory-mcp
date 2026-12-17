@@ -2,9 +2,16 @@
 
 Use this at the close of a session, while the producer still has the session in their head.
 
-## The five questions
+## Two ways it can run — the producer chooses on the day
 
-Ask them in order, and let the producer answer each one before moving on:
+Both end in the same written record.
+
+- **Guided — the five questions.** Ask them in order, one at a time; wait for each answer before moving on.
+- **Verbal — pre-populate the five.** If the producer would rather just talk it through, let them give a freeform debrief. Then draft the five answers from what they said, in their words, and ask them to confirm or adjust: "Here are the five from what you said — confirm, edit, or remove any."
+
+In both modes: record only what the producer actually said. Never fill in a question they didn't answer — leave it blank and mark it "not answered". If they skip the wrap-up entirely, record "wrap-up declined" in one line and don't write one.
+
+## The five questions
 
 1. **What went well, and why?** — the baseline; ask why so the insight is reusable.
 2. **What surprised you?** — the most valuable creative data; unexpected discoveries are where signatures come from.
