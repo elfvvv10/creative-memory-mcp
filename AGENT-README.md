@@ -29,18 +29,18 @@ The point is not "an assistant that takes notes". The point is that things writt
 YAML frontmatter, then markdown. Fields the server reads:
 
 ```yaml
-title: "261101 — Untitled (working title)"
-track_id: "261101-untitled"
+title: "260101 — Example Track (working title)"
+track_id: "260101-example-track"
 status: "Seed"
-bpm: 122
-key: "B♭ minor"
+bpm: 120
+key: "A minor"
 genre: ""
-created: 2026-11-19
+created: 2026-01-01
 ```
 
 `status` is a short label — Seed, Generate, Arrangement, Mix, Complete, or whatever vocabulary the producer uses. `last_worked` is derived from session dates, not stored truth.
 
-`##` sections the dashboard understands (use these exact headings):
+`##` sections the dashboard understands (these exact headings). **Only a little is actually required** — frontmatter `title`, `track_id`, `status`, and the `## Session Note — YYYY-MM-DD` headings. A missing section is simply an empty field, not an error: use what is useful and skip the rest.
 
 - `## Vibe & Direction` — what the track is for, in the producer's words. Keep a dated current-state line: `**Current state (YYYY-MM-DD):** …`. Also carries a `**Last worked:** YYYY-MM-DD` stamp.
 - `## Arrangement Sketch` — structure in words
@@ -58,7 +58,7 @@ Heading: `## Session Note — YYYY-MM-DD` (an en dash, em dash or hyphen all wor
 
 - **One session = one calendar day.** Three notes on the same day count as one session.
 - **Session count = distinct session dates**, and **last worked = the newest date** (derived from the headings — never argue with it).
-- **Newest first** in the file. The `write_capture_session` tool appends to the end of the note; that's fine for quick captures. For a full write-up, placing the section at the top of the session list yourself (and updating the `**Last worked:**` stamps) keeps the note readable.
+- **Order:** entries are dated, so either order works — `write_capture_session` appends to the end of the note. Newest-first at the top is a nicer read if you are writing the section yourself (and remember the `**Last worked:**` stamps); it is not required.
 - A session note records **what happened and what the producer said**. Quote their words where the wording matters. Do not write a debrief they didn't give.
 
 `## Session Reflection — YYYY-MM-DD` is for the producer's answers to a wrap-up (see `prompts/session-wrapup.md`). A wrap-up can run two ways, and the producer chooses on the day: **guided** — you ask the five questions from that file one at a time — or **verbal** — they give a freeform debrief and you pre-populate the five answers from what they said for them to confirm or edit. In both: never answer a question they didn't answer (leave it blank, "not answered"), and if they skip the wrap-up, record "wrap-up declined" in one line rather than writing one.
