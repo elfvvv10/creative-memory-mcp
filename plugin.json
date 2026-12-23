@@ -1,0 +1,50 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "creative-memory",
+  "version": "0.3.0",
+  "description": "A working memory for music producers. Gives your AI agent a long-term memory over a folder of markdown notes — track dashboards, session capture and wrap-ups, cross-track patterns, references and next-session prompts — read or written through one MCP server. Local-first and read-only by default; bundles the creative-session skill.",
+  "author": {
+    "name": "Andrew Haynes",
+    "url": "https://github.com/elfvvv10"
+  },
+  "homepage": "https://github.com/elfvvv10/creative-memory-mcp",
+  "repository": "https://github.com/elfvvv10/creative-memory-mcp",
+  "license": "MIT",
+  "keywords": [
+    "music",
+    "music-production",
+    "music-producer",
+    "creative-memory",
+    "notes",
+    "vault",
+    "obsidian",
+    "markdown",
+    "session",
+    "mcp"
+  ],
+  "extensions": {
+    "com.nousresearch.hermes": {
+      "config_schema": {
+        "vault_path": {
+          "type": "secret",
+          "env": "CREATIVE_MEMORY_VAULT_PATH",
+          "label": "Vault folder path",
+          "description": "Absolute path to the folder that holds your Creative Memory notes (an Obsidian vault). Create one first with: uv run server.py --init-vault <path>",
+          "required": true
+        },
+        "attribution": {
+          "type": "secret",
+          "env": "CREATIVE_MEMORY_ATTRIBUTION",
+          "label": "Attribution name (optional)",
+          "description": "Name added to captured session lines, e.g. Alice → \"— Alice, captured via Creative Memory MCP\". Leave empty for the neutral default."
+        },
+        "author_default": {
+          "type": "secret",
+          "env": "CREATIVE_MEMORY_AUTHOR_DEFAULT",
+          "label": "Default author (optional)",
+          "description": "Default author for new intentions and constraints. Leave empty for blank."
+        }
+      }
+    }
+  }
+}

@@ -1,5 +1,42 @@
 # Connecting to Hermes
 
+Two ways: install the portable plugin (server + skill in one step), or add the server to
+`~/.hermes/config.yaml` by hand.
+
+## Option A — install as a Hermes plugin (Agent Plugins v1)
+
+```bash
+hermes plugins install elfvvv10/creative-memory-mcp
+```
+
+The package declares the MCP server (`creative-memory`, launched with `uv run`) and the
+`creative-session` skill. `uv` must be on your PATH (`server.py` carries PEP 723 metadata, so `uv`
+fetches `mcp` on first start).
+
+1. **Create a vault** — skip this if you already have an Obsidian vault to point at:
+   ```bash
+   uv run ~/.hermes/plugins/creative-memory/server.py --init-vault ~/creative-vault
+   ```
+2. **Set the vault path** — Desktop → Settings → Plugins → Creative Memory → **Vault folder path**
+   (or in a terminal: `hermes plugins config creative-memory`). It is stored as
+   `CREATIVE_MEMORY_VAULT_PATH` in `~/.hermes/.env` and passed through by `mcp.json`.
+3. **Enable the plugin** if it was installed disabled: `hermes plugins enable creative-memory`.
+4. **Writes are off by default.** To enable the write tools, add this line to `~/.hermes/.env`:
+   ```
+   CREATIVE_MEMORY_READ_ONLY=false
+   ```
+   Optional extras in `.env` (or the plugin settings form): `CREATIVE_MEMORY_BACKUP_ON_WRITE=false`
+   skips the `.md.bak` copies; `CREATIVE_MEMORY_ATTRIBUTION=<name>` adds a name to captured session
+   lines (`— <name>, captured via Creative Memory MCP`); `CREATIVE_MEMORY_AUTHOR_DEFAULT=<name>`
+   sets the default author for new intentions/constraints. Restart Hermes (or your gateway) to pick
+   up changes.
+
+Check with `hermes plugins show creative-memory` and `hermes plugins doctor creative-memory`. In a
+new conversation, ask the agent to read `AGENT-README.md` from the plugin folder
+(`~/.hermes/plugins/creative-memory/AGENT-README.md`), then call `read_creative_status`.
+
+## Option B — manual `config.yaml` entry
+
 First run — create a vault if you don't have one (`--init-vault` refuses to write into a
 non-empty directory, so point it at a new or empty folder):
 
@@ -52,6 +89,8 @@ hermes mcp list
 
 and restart Hermes (or your gateway) so the MCP client picks up the new server. In a new conversation, ask the agent to read `AGENT-README.md` from the repo, then call `read_creative_status`.
 
-## Optional: the session skill
+## Optional: the session skill (manual path only)
 
-Copy `skills/creative-session/` to `~/.hermes/skills/creative-session/`. Hermes will load it when a session starts or ends and follow the session loop (start → capture → wrap-up, guided or verbal).
+Option A installs the skill with the plugin. For a manual setup, copy `skills/creative-session/` to
+`~/.hermes/skills/creative-session/`. Hermes will load it when a session starts or ends and follow
+the session loop (start → capture → wrap-up, guided or verbal).

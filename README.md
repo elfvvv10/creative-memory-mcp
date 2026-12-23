@@ -19,7 +19,8 @@ What it is not: it does not listen to audio (it learns from the words, decisions
 |---|---|
 | `server.py` | The MCP server — one file, pure Python plus the `mcp` library |
 | `session_metrics.py` | Session counting and momentum helpers shared with the server |
-| `tests.py` | 75 unit tests (`uv run tests.py` or `.venv/bin/python tests.py`) |
+| `plugin.json`, `mcp.json` | Portable Agent Plugins v1 package (Hermes plugin): manifest, settings schema and MCP server declaration |
+| `tests.py` | 82 unit tests (`uv run tests.py` or `.venv/bin/python tests.py`) |
 | `deployment.md` | Notes for anyone maintaining a deployed copy (edit → test → push → deploy → restart) |
 | `CHANGELOG.md` | Release notes |
 | `vault-starter/` | An empty vault skeleton: folder layout, note templates, one example prompt |
@@ -57,7 +58,17 @@ CREATIVE_MEMORY_VAULT_PATH=~/creative-vault .venv/bin/python server.py
 directory that already has files in it. To use an existing Obsidian vault instead, skip it and
 point `CREATIVE_MEMORY_VAULT_PATH` at that folder.
 
-Then:
+**Hermes users — install the plugin:** the repo is a portable Agent Plugins v1 package
+(`plugin.json` + `mcp.json` + the skill), so one command installs the server and the skill together:
+
+```bash
+hermes plugins install elfvvv10/creative-memory-mcp
+```
+
+Then set the vault path in Settings → Plugins → Creative Memory (or `hermes plugins config creative-memory`)
+and enable the plugin — `install/hermes.md` walks through it. The manual `config.yaml` path still works too.
+
+Then (manual install, any client):
 
 1. Add the server to your agent's MCP config — see `install/hermes.md` or `install/claude.md` — with `CREATIVE_MEMORY_VAULT_PATH` set to your vault. Both `uv run` and venv command forms are shown there.
 2. Ask your agent to **read `AGENT-README.md`** (the file in this repo) and then call `read_creative_status`. Optionally copy `skills/creative-session/` into your agent's skills folder (Hermes: `~/.hermes/skills/`; Claude Code: `~/.claude/skills/`).
@@ -115,7 +126,7 @@ Python 3.11+ and the `mcp` Python library 1.x (`mcp>=1.0.0,<2` — the server ta
 .venv/bin/python tests.py    # or: uv run tests.py
 ```
 
-75 tests covering the vault graph, parsing, session metrics, configuration, first-run vault handling, and the tool handlers against a temporary vault.
+82 tests covering the vault graph, parsing, session metrics, configuration, first-run vault handling, and the tool handlers against a temporary vault.
 
 ## License
 

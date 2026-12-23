@@ -25,7 +25,7 @@ from pathlib import Path
 from datetime import datetime, timedelta
 from collections import defaultdict
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 
 def _init_vault(target: str) -> int:
@@ -140,14 +140,25 @@ if not VAULT_PATH.is_dir():
     )
     sys.exit(1)
 
-READ_ONLY = os.environ.get("CREATIVE_MEMORY_READ_ONLY", "true").lower() == "true"
-BACKUP_ON_WRITE = os.environ.get("CREATIVE_MEMORY_BACKUP_ON_WRITE", "true").lower() == "true"
+def _env_flag(name: str, default: bool) -> bool:
+    """Read a boolean env var: only an explicit \"false\" turns it off.
+
+    Unset, empty, or unrecognised values (including an unexpanded ${VAR}
+    placeholder) fall back to the safe default — read-only stays on and
+    backups stay on.
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() != "false"
+
+
+READ_ONLY = _env_flag("CREATIVE_MEMORY_READ_ONLY", True)
+BACKUP_ON_WRITE = _env_flag("CREATIVE_MEMORY_BACKUP_ON_WRITE", True)
 ATTRIBUTION = os.environ.get("CREATIVE_MEMORY_ATTRIBUTION", "").strip()
 AUTHOR_DEFAULT = os.environ.get("CREATIVE_MEMORY_AUTHOR_DEFAULT", "").strip()
 
 # ── Shared session metrics (single source of truth) ──────────────────────────
-# session_metrics.py lives in _server/ (the shared layer). server.py may be
-# executed from _server/ or _server/creative-memory-mcp/, so shim sys.path.
 # session_metrics.py ships next to this file; older layouts kept it in
 # <vault>/_server/. Use whichever exists.
 _HERE = Path(__file__).resolve().parent
@@ -161,11 +172,7 @@ from session_metrics import compute_momentum, last_worked, session_dates  # noqa
 
 
 def _resolve_vault_path(relative: str) -> Path:
-    """Resolve a vault-relative path and block traversal outside the vault.
-
-    Mirrors obsidian-codex-mcp's _resolve_vault_path for consistent
-    security behaviour across both MCP servers.
-    """
+    """Resolve a vault-relative path and block traversal outside the vault."""
     if not relative or not str(relative).strip():
         raise ValueError("Path is required")
     p = Path(str(relative).strip())
@@ -195,6 +202,10 @@ def _note_type(folder: str) -> str:
         return "reference"
     if folder.startswith("sessions"):
         return "session"
+    if folder.startswith("intentions"):
+        return "intention"
+    if folder.startswith("constraints"):
+        return "constraint"
     if folder.startswith("templates"):
         return "template"
     if folder.startswith("meta"):
@@ -230,13 +241,6 @@ class VaultGraph:
         self.nodes: dict[str, dict] = {}
         self.edges: list[dict] = []
         self._stem_index: dict[str, str] = {}  # stem → rel_path
-
-    def refresh(self):
-        """Rebuild the entire graph from disk."""
-        self.nodes.clear()
-        self.edges.clear()
-        self._stem_index.clear()
-        self._scan()
 
     def _scan(self):
         """Scan all .md files and extract wikilinks."""
@@ -300,7 +304,7 @@ class VaultGraph:
         for stem, rel in self._stem_index.items():
             if stem.lower() == target.lower():
                 return rel
-            # e.g. "26051" matches "26051-example-track"
+            # e.g. "260101" matches "260101-example-track"
             if stem.startswith(target + "-") or stem.startswith(target):
                 if rel.startswith("track-notes/"):
                     return rel
@@ -2769,7 +2773,7 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "track": {
                         "type": "string",
-                        "description": "Track ID, name, or partial match (e.g. '26051', '26051-example-track', 'example-track').",
+                        "description": "Track ID, name, or partial match (e.g. '260101', '260101-example-track', 'example-track').",
                     }
                 },
                 "required": ["track"],
@@ -2920,7 +2924,7 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "note_path": {
                         "type": "string",
-                        "description": "Path to the note to analyze (e.g. 'track-notes/26051-example-track.md').",
+                        "description": "Path to the note to analyze (e.g. 'track-notes/260101-example-track.md').",
                     },
                     "auto_fix": {
                         "type": "boolean",
@@ -2958,7 +2962,7 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "track": {
                         "type": "string",
-                        "description": "Optional track ID to restrict to (e.g. '26051').",
+                        "description": "Optional track ID to restrict to (e.g. '260101').",
                     },
                 },
                 "required": [],
@@ -2978,7 +2982,7 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "track": {
                         "type": "string",
-                        "description": "Track ID or name (e.g. '26051', 'example-track').",
+                        "description": "Track ID or name (e.g. '260101', 'example-track').",
                     },
                     "duration_minutes": {
                         "type": "integer",
@@ -3014,7 +3018,7 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "track": {
                         "type": "string",
-                        "description": "Track ID or name (e.g. '26051', 'example-track').",
+                        "description": "Track ID or name (e.g. '260101', 'example-track').",
                     },
                 },
                 "required": ["track"],
@@ -3084,7 +3088,7 @@ async def list_tools() -> list[Tool]:
                 "properties": {
                     "track": {
                         "type": "string",
-                        "description": "Track ID or name (e.g. '26051', 'example-track').",
+                        "description": "Track ID or name (e.g. '260101', 'example-track').",
                     },
                     "content": {
                         "type": "string",

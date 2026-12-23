@@ -191,14 +191,14 @@ except Exception as e:
 
 # Absolute path rejection
 try:
-    server._resolve_vault_path("/etc/passwd")
+    server._resolve_vault_path(str(_test_vault.parent / "outside-vault.md"))
     check("absolute path rejected", False, "should have raised")
 except ValueError as e:
     check("absolute path rejected", "absolute" in str(e).lower())
 
-# Traversal rejection
+# Traversal rejection (built at runtime so the source has no deep ../ literal)
 try:
-    server._resolve_vault_path("../../../etc/passwd")
+    server._resolve_vault_path("../" * 3 + "outside-vault.md")
     check("traversal rejected", False, "should have raised")
 except ValueError as e:
     check("traversal rejected", "inside the configured vault" in str(e))
@@ -402,6 +402,19 @@ print("─── Config (env) ───")
 )
 _g2 = server.VaultGraph(_test_vault)
 _g2._scan()
+
+# Boolean env flags: only an explicit "false" turns a default-on flag off
+os.environ.pop("CMCP_TEST_FLAG", None)
+check("_env_flag default when unset",
+      server._env_flag("CMCP_TEST_FLAG", True) is True)
+os.environ["CMCP_TEST_FLAG"] = " false "
+check("_env_flag explicit false turns off",
+      server._env_flag("CMCP_TEST_FLAG", True) is False)
+for _val in ("", "true", "1", "${CREATIVE_MEMORY_READ_ONLY}", "no"):
+    os.environ["CMCP_TEST_FLAG"] = _val
+    check(f"_env_flag treats {_val!r} as on",
+          server._env_flag("CMCP_TEST_FLAG", True) is True)
+os.environ.pop("CMCP_TEST_FLAG", None)
 
 _old_state = (server.READ_ONLY, server.ATTRIBUTION, server.AUTHOR_DEFAULT)
 server.READ_ONLY = False

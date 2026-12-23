@@ -1,0 +1,20 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "creative-memory": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "${PLUGIN_ROOT}/server.py"
+      ],
+      "env": {
+        "CREATIVE_MEMORY_VAULT_PATH": "${CREATIVE_MEMORY_VAULT_PATH}",
+        "CREATIVE_MEMORY_READ_ONLY": "${CREATIVE_MEMORY_READ_ONLY}",
+        "CREATIVE_MEMORY_BACKUP_ON_WRITE": "${CREATIVE_MEMORY_BACKUP_ON_WRITE}",
+        "CREATIVE_MEMORY_ATTRIBUTION": "${CREATIVE_MEMORY_ATTRIBUTION}",
+        "CREATIVE_MEMORY_AUTHOR_DEFAULT": "${CREATIVE_MEMORY_AUTHOR_DEFAULT}"
+      }
+    }
+  }
+}

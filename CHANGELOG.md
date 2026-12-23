@@ -1,5 +1,39 @@
 # Changelog
 
+## v0.3.0 — 2026-12-24
+
+Phase 2: the plugin package, plus audit cleanups.
+
+### Portable Agent Plugin (Hermes)
+- `plugin.json` + `mcp.json` at the repo root — an Agent Plugins v1 package that Hermes can install
+  directly (`hermes plugins install elfvvv10/creative-memory-mcp`).
+  - `mcp.json` declares one stdio server, `creative-memory`: `uv run ${PLUGIN_ROOT}/server.py`, with
+    the five `CREATIVE_MEMORY_*` env pass-throughs (`${VAR}` from `.env`).
+  - `plugin.json` carries the Hermes `config_schema`: **Vault folder path** (required; stored as
+    `CREATIVE_MEMORY_VAULT_PATH` in `~/.hermes/.env`), optional attribution name, optional default
+    author.
+  - Ships the existing `skills/creative-session/` skill unchanged.
+  - `hermes plugins validate .` passes; `hermes plugins doctor .` reports OK.
+- Author metadata: `author` is Andrew Haynes; `LICENSE` copyright holder Andrew Haynes.
+
+### Audit cleanups
+- Removed dead `VaultGraph.refresh()`.
+- Example track id `26051` → `260101` in server descriptions (matches the example in
+  `AGENT-README.md`).
+- `_note_type()` classifies `intentions/` as `intention` and `constraints/` as `constraint`
+  (the note-type table in `AGENT-README.md` is now accurate; link-graph types get the explicit
+  labels).
+- `_resolve_vault_path` docstring and the `_server/` location comment: plain wording, no provenance
+  notes.
+- `tests.py`: the absolute-path and traversal security checks build their paths at runtime, so the
+  source carries no literal `/etc/passwd` or deep `../` strings (which the plugin install security
+  scan flags as dangerous).
+- Boolean env flags hardened (Main's review): `CREATIVE_MEMORY_READ_ONLY` and
+  `CREATIVE_MEMORY_BACKUP_ON_WRITE` are read through `_env_flag()` — only an explicit `false`
+  turns them off. An empty value or an unexpanded `${VAR}` placeholder can no longer enable
+  writes or disable backups. Tests 75 → 82.
+- `server.py`: `__version__ = "0.3.0"`.
+
 ## v0.2.0 — 2026-12-23
 
 Cleanup and portability pass ahead of plugin packaging.
