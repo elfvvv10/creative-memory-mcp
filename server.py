@@ -1,4 +1,10 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#     "mcp>=1.0.0,<2",
+# ]
+# ///
 """Creative Memory MCP Server.
 
 A domain-specific MCP server that wraps a folder of markdown notes — a
@@ -14,27 +20,130 @@ import os
 import sys
 import json
 import re
+import shutil
 from pathlib import Path
 from datetime import datetime, timedelta
 from collections import defaultdict
 
-from mcp.server import Server
-from mcp.server.stdio import stdio_server
-from mcp.types import Tool, TextContent
+__version__ = "0.2.0"
+
+
+def _init_vault(target: str) -> int:
+    """Create a starter vault at *target* from the bundled ``vault-starter/``.
+
+    Refuses to write into an existing non-empty directory: starter files are
+    never merged over a vault the user already has. Returns a shell exit code.
+    """
+    target_path = Path(target).expanduser()
+    starter = Path(__file__).resolve().parent / "vault-starter"
+    if not starter.is_dir():
+        print(
+            f"error: vault-starter/ not found next to server.py ({starter}).\n"
+            "Run --init-vault from the repo copy that ships vault-starter/.",
+            file=sys.stderr,
+        )
+        return 1
+    if target_path.exists():
+        if not target_path.is_dir():
+            print(
+                f"error: {target_path} exists and is not a directory. "
+                "Choose a new or empty directory.",
+                file=sys.stderr,
+            )
+            return 1
+        if any(target_path.iterdir()):
+            print(
+                f"error: {target_path} already exists and is not empty — refusing "
+                "to copy starter files into it (nothing was changed).",
+                file=sys.stderr,
+            )
+            return 1
+    else:
+        target_path.mkdir(parents=True)
+    shutil.copytree(starter, target_path, dirs_exist_ok=True)
+    print(f"Created a starter vault at {target_path}")
+    print(f"Next: set CREATIVE_MEMORY_VAULT_PATH={target_path} and start the server.")
+    return 0
+
+
+def _cli_init_vault(argv: list[str]) -> int | None:
+    """Handle ``--init-vault PATH`` / ``--init-vault=PATH`` before server setup.
+
+    Returns an exit code if the flag was present, else None.
+    """
+    args = argv[1:]
+    found = False
+    value = ""
+    for i, a in enumerate(args):
+        if a == "--init-vault":
+            found = True
+            value = args[i + 1] if i + 1 < len(args) else ""
+            break
+        if a.startswith("--init-vault="):
+            found = True
+            value = a.split("=", 1)[1]
+            break
+    if not found:
+        return None
+    if not value.strip():
+        print("usage: server.py --init-vault <path>", file=sys.stderr)
+        return 2
+    return _init_vault(value)
+
+
+if __name__ == "__main__" and any(
+    a == "--init-vault" or a.startswith("--init-vault=") for a in sys.argv[1:]
+):
+    sys.exit(_cli_init_vault(sys.argv))
+
+from mcp.server import Server  # noqa: E402
+from mcp.server.stdio import stdio_server  # noqa: E402
+from mcp.types import Tool, TextContent  # noqa: E402
 
 # ═══════════════════════════════════════════════════════════════════════
 # Config
 # ═══════════════════════════════════════════════════════════════════════
+# Required: CREATIVE_MEMORY_VAULT_PATH — the folder this server reads/writes.
+# Optional:
+#   CREATIVE_MEMORY_READ_ONLY          "true" (default) | "false"
+#   CREATIVE_MEMORY_BACKUP_ON_WRITE    "true" (default) | "false"
+#   CREATIVE_MEMORY_ATTRIBUTION        name inserted in capture lines:
+#                                      "— <name>, captured via Creative Memory MCP"
+#   CREATIVE_MEMORY_AUTHOR_DEFAULT     default author for new intentions/constraints
 
-VAULT_PATH = Path(os.environ.get("CREATIVE_MEMORY_VAULT_PATH", ""))
+_VAULT_PATH_ENV = os.environ.get("CREATIVE_MEMORY_VAULT_PATH", "").strip()
+if not _VAULT_PATH_ENV:
+    print(
+        "Creative Memory MCP: CREATIVE_MEMORY_VAULT_PATH is not set.\n"
+        "Set it to your Obsidian vault, or create a starter vault:\n"
+        "  python server.py --init-vault ~/creative-memory-vault\n"
+        "then set CREATIVE_MEMORY_VAULT_PATH to that path in your MCP config.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+VAULT_PATH = Path(_VAULT_PATH_ENV).expanduser()
+if not VAULT_PATH.exists():
+    print(
+        f"Creative Memory MCP: vault path does not exist: {VAULT_PATH}\n"
+        "Point CREATIVE_MEMORY_VAULT_PATH at an existing vault, or create a "
+        "starter vault there:\n"
+        f"  python server.py --init-vault {VAULT_PATH}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+if not VAULT_PATH.is_dir():
+    print(
+        "Creative Memory MCP: CREATIVE_MEMORY_VAULT_PATH is not a directory: "
+        f"{VAULT_PATH}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
 READ_ONLY = os.environ.get("CREATIVE_MEMORY_READ_ONLY", "true").lower() == "true"
 BACKUP_ON_WRITE = os.environ.get("CREATIVE_MEMORY_BACKUP_ON_WRITE", "true").lower() == "true"
-
-if not VAULT_PATH.exists():
-    raise RuntimeError(
-        f"Vault path does not exist: {VAULT_PATH}\n"
-        "Set CREATIVE_MEMORY_VAULT_PATH to a valid Obsidian vault."
-    )
+ATTRIBUTION = os.environ.get("CREATIVE_MEMORY_ATTRIBUTION", "").strip()
+AUTHOR_DEFAULT = os.environ.get("CREATIVE_MEMORY_AUTHOR_DEFAULT", "").strip()
 
 # ── Shared session metrics (single source of truth) ──────────────────────────
 # session_metrics.py lives in _server/ (the shared layer). server.py may be
@@ -86,14 +195,6 @@ def _note_type(folder: str) -> str:
         return "reference"
     if folder.startswith("sessions"):
         return "session"
-    if folder.startswith("hermes-bridge"):
-        return "bridge"
-    if folder.startswith("app-ideas"):
-        return "app-idea"
-    if folder.startswith("stylistic-notes"):
-        return "stylistic"
-    if folder.startswith("gear-tools"):
-        return "gear"
     if folder.startswith("templates"):
         return "template"
     if folder.startswith("meta"):
@@ -885,7 +986,7 @@ def _handle_read_search_vault(g: VaultGraph, arguments: dict) -> str:
 
     for rel, node in g.nodes.items():
         if target_folders and node["folder"] not in target_folders and node["folder"] != "(root)":
-            # "(root)" notes are included in all scopes for files like HERMES-CONTEXT.md
+            # "(root)" notes are included in all scopes (e.g. a vault overview note)
             if node["folder"] != "(root)":
                 continue
 
@@ -989,11 +1090,17 @@ def _handle_write_capture_session(g: VaultGraph, arguments: dict) -> str:
             f"[[{p}]]" for p in detected_patterns
         )
 
+    attribution = (
+        f"— {ATTRIBUTION}, captured via Creative Memory MCP"
+        if ATTRIBUTION
+        else "— captured via Creative Memory MCP"
+    )
+
     entry = (
         f"\n\n## Session Note — {today}\n\n"
         f"{content.strip()}"
         f"{pattern_links}\n"
-        f"\n— captured via Creative Memory MCP\n"
+        f"\n{attribution}\n"
     )
 
     try:
@@ -1525,9 +1632,9 @@ def _handle_read_suggest_links(g: VaultGraph, arguments: dict) -> str:
         if stem_lower == source_stem:
             continue
 
-        # Skip infrastructure notes (bridge, app-ideas, templates, meta) —
-        # link suggestions should be creative-domain notes
-        if node["type"] in ("bridge", "app-idea", "template", "meta"):
+        # Skip infrastructure notes (templates, meta) — link suggestions
+        # should be creative-domain notes
+        if node["type"] in ("template", "meta"):
             continue
 
         # Check if stem appears as substring in text
@@ -2064,7 +2171,7 @@ def _handle_write_intention(g: VaultGraph, arguments: dict) -> str:
     description = arguments.get("description", "").strip()
     due = arguments.get("due", "")
     recurrence = arguments.get("recurrence", "once")
-    author = arguments.get("author", "")
+    author = (arguments.get("author") or "").strip() or AUTHOR_DEFAULT
 
     if not title:
         return json.dumps({"error": "title is required"})
@@ -2245,11 +2352,10 @@ def _handle_resolve_intention(g: VaultGraph, arguments: dict) -> str:
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# Constraint System — ackshually's lesson-vs-constraint distinction
+# Constraint System — lessons vs constraints
 # ═══════════════════════════════════════════════════════════════════════
-# Source: Moltbook findings #90, #91 (ackshually, June 2026)
-# "Memory stores the lesson. Constraint makes the lesson spendable."
-# A lesson requires interpretation; a constraint prevents repetition.
+# A lesson stores knowledge that requires interpretation; a constraint is
+# an executable rule that prevents a known mistake from repeating.
 
 
 def _scan_constraints() -> list[dict]:
@@ -2264,7 +2370,7 @@ def _scan_constraints() -> list[dict]:
     constraints_dir = VAULT_PATH / "constraints"
     search_dirs = [constraints_dir] if constraints_dir.exists() else []
     # Also scan other dirs for inline constraints
-    for d in ["track-notes", "production-flows", "references", "stylistic-notes"]:
+    for d in ["track-notes", "production-flows", "references"]:
         dp = VAULT_PATH / d
         if dp.exists():
             search_dirs.append(dp)
@@ -2367,8 +2473,6 @@ def _handle_write_constraint(g: VaultGraph, arguments: dict) -> str:
     mistakes rather than just documenting them. Contrast with a lesson
     (default note type), which stores knowledge requiring interpretation.
 
-    Source: Moltbook findings #90, #91 (ackshually, June 2026).
-
     Required: ``title``. Optional: ``description``, ``scope``
     (track/project/global, default: global), ``related_notes``
     (comma-separated track IDs or note names), ``author`` (optional).
@@ -2383,7 +2487,7 @@ def _handle_write_constraint(g: VaultGraph, arguments: dict) -> str:
     description = arguments.get("description", "").strip()
     scope = arguments.get("scope", "global")
     related_notes = arguments.get("related_notes", "")
-    author = arguments.get("author", "")
+    author = (arguments.get("author") or "").strip() or AUTHOR_DEFAULT
 
     if not title:
         return json.dumps({"error": "title is required"})
@@ -3062,8 +3166,7 @@ async def list_tools() -> list[Tool]:
                 "knowledge requiring interpretation). Constraints live in constraints/ "
                 "with ``constraint_type: constraint`` frontmatter. Optional filters: "
                 "scope (track/project/global/all), status (active/draft/deprecated/all). "
-                "Defaults to all active constraints. Source: aeckshually's jurisdiction "
-                "rules (Moltbook findings #90, #91, June 2026)."
+                "Defaults to all active constraints."
             ),
             inputSchema={
                 "type": "object",
@@ -3089,8 +3192,7 @@ async def list_tools() -> list[Tool]:
                 "Example: a groove checklist, a BPM range, a mixing template. "
                 "Required: title. Optional: description, scope (track/project/global), "
                 "related_notes (comma-separated track IDs), author. "
-                "Requires CREATIVE_MEMORY_READ_ONLY=false. "
-                "Source: aeckshually's lesson-vs-constraint distinction (Moltbook #91)."
+                "Requires CREATIVE_MEMORY_READ_ONLY=false."
             ),
             inputSchema={
                 "type": "object",

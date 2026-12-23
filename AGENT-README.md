@@ -19,8 +19,10 @@ The point is not "an assistant that takes notes". The point is that things writt
 | `references/` | Reference tracks, design notes, external material | reference |
 | `intentions/` | Commitments, obligations, scheduled tasks | intention |
 | `constraints/` | Executable rules that prevent repeating known mistakes | constraint |
+| `sessions/` | Session notes and wrap-ups (the `read_search_vault` `sessions` scope) | session |
 | `prompts/` | Rituals the producer uses (e.g. a session wrap-up) | — |
-| `meta/` | session log, timer state | — |
+| `templates/` | Starting templates for new notes | template |
+| `meta/` | session log, timer state | meta |
 
 ## Note conventions
 
@@ -148,11 +150,12 @@ Body: the rule, stated so it can be checked.
 8. **Writes need opt-in.** The server defaults to `CREATIVE_MEMORY_READ_ONLY=true`; with `false`, write tools work and each write backs the file up to `<name>.md.bak` first.
 9. **Token discipline.** Notes grow long over months. Read dashboards and search results, not whole files; don't dump a track note unless asked.
 10. **The producer is the author.** You keep the memory; they make the calls.
+11. **Settings come from the environment, not the code.** Optional: `CREATIVE_MEMORY_ATTRIBUTION` (a name included in capture lines: `— <name>, captured via Creative Memory MCP`) and `CREATIVE_MEMORY_AUTHOR_DEFAULT` (default author for new intentions/constraints). Leave unset when the producer has no preference.
 
 ## First run — an empty vault
 
 1. `read_creative_status` → it will say the vault is empty or nearly empty.
-2. Look at `vault-starter/templates/` in the repo you installed from. Ask the producer for the first track's name, id, tempo and key, then create `track-notes/<id>-<slug>.md` from the track-note template.
+2. The vault skeleton came from `vault-starter/` in the repo you installed from — use its folder layout and `templates/`. (If there is no vault yet, `server.py --init-vault <path>` creates one from the starter; it will not write into a non-empty directory.)
 3. Backfill nothing. The first session note is what *they* did and said today.
 
 ## If something looks wrong

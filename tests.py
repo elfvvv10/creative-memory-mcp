@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = [
+#     "mcp>=1.0.0,<2",
+# ]
+# ///
 """Unit tests for the Creative Memory MCP server.
 
-Run: .venv/bin/python tests.py (from the repo root)
+Run: .venv/bin/python tests.py (from the repo root), or: uv run tests.py
 """
 
 import json
@@ -301,6 +307,218 @@ check("next_actions has momentum", len(na["actions"]) >= 1)
 if na["actions"]:
     a = na["actions"][0]
     check("action has recommendation", len(a["recommendation"]) > 0)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Session metrics — canonical definitions
+# ═══════════════════════════════════════════════════════════════════════
+
+print("─── Session metrics ───")
+
+from datetime import timedelta  # noqa: E402
+
+sd = server.session_dates
+lw = server.last_worked
+cm = server.compute_momentum
+
+
+def _note_with(headings, meta_blocks=None):
+    parts = ["---", "status: Seed", "---", ""]
+    if meta_blocks:
+        parts.extend(meta_blocks)
+        parts.append("")
+    parts.extend(headings)
+    return "\n".join(parts)
+
+
+def _recent_dates(n, last_days_ago):
+    today = datetime.now().date()
+    return [
+        (today - timedelta(days=d)).isoformat()
+        for d in range(last_days_ago, last_days_ago + n)
+    ]
+
+
+dts = sd(_note_with([
+    "## Session Note — 2026-07-27",
+    "## Session Note — 2026-07-27",
+    "## Session Note — 2026-07-27",
+    "## Session Note — 2026-07-23",
+]))
+check("same-day notes dedup to one session",
+      len(dts) == 2 and dts == ["2026-07-27", "2026-07-23"], f"got {dts}")
+
+dts = sd(_note_with([
+    "## Session — 2026-07-22",
+    "## Session Note — 2026-07-22",
+    "## Session Wrapup - 2026-07-26 (Ad-hoc)",
+]))
+check("mixed session heading forms merge", dts == ["2026-07-26", "2026-07-22"], f"got {dts}")
+
+check("no sessions returns empty", sd("just prose") == [] and lw([]) == "")
+
+dts = sd(_note_with([
+    "## Session Note — 2026-07-23",
+    "## Session Note — 2026-07-31",
+    "## Session Note — 2026-07-27",
+]))
+check("last_worked is max date", lw(dts) == "2026-07-31")
+
+dts = sd(_note_with(["## Session Note — 2026-08-04"],
+                    ["**Last worked:** 2026-07-31"]))
+check("derived date beats stale metadata", lw(dts) == "2026-08-04")
+
+dts = sd(_note_with(["## Session Note — 2026-08-04"],
+                    ["**Last worked:** 2026-07-31", "**Last worked:** 2026-08-04"]))
+check("derived date beats duplicate metadata", lw(dts) == "2026-08-04")
+
+m = cm(_recent_dates(10, last_days_ago=4), status="Seed")
+check("frequent track is hot after 4-day gap",
+      m["tier"] == "hot" and m["sessions_14d"] == 10 and m["days_since_last"] == 4,
+      f"got tier={m.get('tier')} sessions_14d={m.get('sessions_14d')}")
+
+check("cold track with few sessions", cm(["2020-01-01", "2020-06-01"])["tier"] == "cold")
+
+m = cm([])
+check("unworked track", m["tier"] == "unworked" and m["days_since_last"] is None)
+
+check("seed boost raises score",
+      cm(_recent_dates(3, last_days_ago=1), status="Seed")["score"]
+      > cm(_recent_dates(3, last_days_ago=1), status="Mix")["score"])
+
+freq = cm(_recent_dates(10, last_days_ago=4), "Seed")
+sparse = cm(_recent_dates(1, last_days_ago=4), "Seed")
+check("momentum is frequency-aware", freq["tier"] == "hot" and sparse["tier"] != "hot")
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Configuration via env — attribution and author default
+# ═══════════════════════════════════════════════════════════════════════
+
+print("─── Config (env) ───")
+
+(_test_vault / "track-notes" / "002-config-track.md").write_text(
+    "# 002 — Config Track\n\n**Status:** Seed\n\nBody.\n"
+)
+_g2 = server.VaultGraph(_test_vault)
+_g2._scan()
+
+_old_state = (server.READ_ONLY, server.ATTRIBUTION, server.AUTHOR_DEFAULT)
+server.READ_ONLY = False
+
+server.ATTRIBUTION = "TestAgent"
+res = json.loads(server._handle_write_capture_session(
+    _g2, {"track": "002", "content": "env attribution capture"}))
+check("capture succeeds with test track", res.get("ok") is True, str(res))
+txt = (_test_vault / "track-notes" / "002-config-track.md").read_text()
+check("capture line uses CREATIVE_MEMORY_ATTRIBUTION",
+      "— TestAgent, captured via Creative Memory MCP" in txt)
+
+server.ATTRIBUTION = ""
+res = json.loads(server._handle_write_capture_session(
+    _g2, {"track": "002", "content": "neutral attribution capture"}))
+txt = (_test_vault / "track-notes" / "002-config-track.md").read_text()
+check("capture line neutral when unset",
+      "— captured via Creative Memory MCP" in txt
+      and txt.count("— TestAgent, captured via Creative Memory MCP") == 1)
+
+server.AUTHOR_DEFAULT = "test-agent"
+ri = json.loads(server._handle_write_intention(
+    _g2, {"title": "Config author default test"}))
+check("write_intention ok", ri.get("ok") is True, str(ri))
+check("intention author uses CREATIVE_MEMORY_AUTHOR_DEFAULT",
+      "author: test-agent" in (_test_vault / ri["path"]).read_text())
+
+ri2 = json.loads(server._handle_write_intention(
+    _g2, {"title": "Explicit author test", "author": "alice"}))
+check("explicit author wins over default",
+      "author: alice" in (_test_vault / ri2["path"]).read_text())
+
+rc = json.loads(server._handle_write_constraint(
+    _g2, {"title": "Config constraint default test"}))
+check("constraint author uses CREATIVE_MEMORY_AUTHOR_DEFAULT",
+      rc.get("ok") is True and "author: test-agent" in (_test_vault / rc["path"]).read_text(),
+      str(rc))
+
+server.AUTHOR_DEFAULT = ""
+ri3 = json.loads(server._handle_write_intention(
+    _g2, {"title": "No author default test"}))
+_author_lines = [ln.strip() for ln in (_test_vault / ri3["path"]).read_text().splitlines()
+                 if ln.startswith("author:")]
+check("author blank when no default and none given",
+      bool(_author_lines) and _author_lines[0] == "author:", f"got {_author_lines}")
+
+server.READ_ONLY, server.ATTRIBUTION, server.AUTHOR_DEFAULT = _old_state
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# First-run vault: --init-vault and startup refusal
+# ═══════════════════════════════════════════════════════════════════════
+
+print("─── First-run vault ───")
+
+import subprocess  # noqa: E402
+import sys as _sys  # noqa: E402
+
+_init_base = _test_dir
+_new_target = str(Path(_init_base) / "starter-new")
+rc_code = server._init_vault(_new_target)
+check("--init-vault creates a starter vault", rc_code == 0)
+check("starter has folder layout and templates",
+      (Path(_new_target) / "track-notes").is_dir()
+      and (Path(_new_target) / "templates" / "track-note.md").is_file()
+      and (Path(_new_target) / "prompts" / "session-wrapup.md").is_file())
+
+_empty_target = Path(_init_base) / "starter-empty"
+_empty_target.mkdir()
+check("--init-vault accepts an existing empty dir",
+      server._init_vault(str(_empty_target)) == 0
+      and (_empty_target / "track-notes").is_dir())
+
+_busy_target = Path(_init_base) / "starter-busy"
+_busy_target.mkdir()
+(_busy_target / "keep.txt").write_text("mine\n")
+check("--init-vault refuses a non-empty dir",
+      server._init_vault(str(_busy_target)) != 0
+      and (_busy_target / "keep.txt").read_text() == "mine\n"
+      and not (_busy_target / "track-notes").exists())
+
+_file_target = Path(_init_base) / "not-a-dir.txt"
+_file_target.write_text("x\n")
+check("--init-vault refuses a file target", server._init_vault(str(_file_target)) != 0)
+
+_env_no_vault = {k: v for k, v in os.environ.items() if k != "CREATIVE_MEMORY_VAULT_PATH"}
+
+_cli_target = str(Path(_init_base) / "cli-starter")
+_p = subprocess.run(
+    [_sys.executable, server.__file__, "--init-vault", _cli_target],
+    capture_output=True, text=True, env=_env_no_vault,
+)
+check("--init-vault CLI works without vault env",
+      _p.returncode == 0 and (Path(_cli_target) / "track-notes").is_dir(),
+      f"rc={_p.returncode} err={_p.stderr.strip()[:120]}")
+
+_p = subprocess.run(
+    [_sys.executable, server.__file__],
+    capture_output=True, text=True, env=_env_no_vault,
+)
+check("startup refuses when env unset (clear stderr, non-zero exit)",
+      _p.returncode != 0
+      and "CREATIVE_MEMORY_VAULT_PATH is not set" in _p.stderr
+      and "--init-vault" in _p.stderr,
+      f"rc={_p.returncode} err={_p.stderr.strip()[:160]}")
+
+_env_missing = dict(_env_no_vault)
+_env_missing["CREATIVE_MEMORY_VAULT_PATH"] = str(Path(_init_base) / "does-not-exist")
+_p = subprocess.run(
+    [_sys.executable, server.__file__],
+    capture_output=True, text=True, env=_env_missing,
+)
+check("startup refuses when vault path missing (names the path)",
+      _p.returncode != 0
+      and "does not exist" in _p.stderr
+      and "does-not-exist" in _p.stderr,
+      f"rc={_p.returncode} err={_p.stderr.strip()[:160]}")
 
 
 # ═══════════════════════════════════════════════════════════════════════

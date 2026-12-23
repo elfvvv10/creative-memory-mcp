@@ -1,5 +1,13 @@
 # Connecting to Claude
 
+First run — create a vault if you don't have one (`--init-vault` refuses to write into a
+non-empty directory):
+
+```bash
+uv run server.py --init-vault ~/creative-vault
+# or: .venv/bin/python server.py --init-vault ~/creative-vault
+```
+
 ## Claude Desktop (macOS)
 
 Open the config file:
@@ -23,6 +31,9 @@ Add the server (merge into the existing object if there is one):
 }
 ```
 
+Using `uv` instead of a venv? Set `"command": "uv"` and
+`"args": ["run", "/absolute/path/to/creative-memory-mcp/server.py"]` (same `env` block).
+
 Quit Claude Desktop fully and reopen it. The 22 tools should appear in the tools list (the plug icon).
 
 ## Claude Code (CLI)
@@ -34,6 +45,11 @@ claude mcp add creative-memory \
   -e CREATIVE_MEMORY_BACKUP_ON_WRITE=true \
   -- /absolute/path/to/creative-memory-mcp/.venv/bin/python /absolute/path/to/creative-memory-mcp/server.py
 ```
+
+Or with `uv`: `-- uv run /absolute/path/to/creative-memory-mcp/server.py` (same `-e` flags).
+
+Optional env (both Desktop and CLI): `CREATIVE_MEMORY_ATTRIBUTION` (a name included on captured
+session lines) and `CREATIVE_MEMORY_AUTHOR_DEFAULT` (default author for new intentions/constraints).
 
 Then ask Claude to read `AGENT-README.md` from the repo and start with `read_creative_status`.
 

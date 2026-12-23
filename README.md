@@ -19,7 +19,9 @@ What it is not: it does not listen to audio (it learns from the words, decisions
 |---|---|
 | `server.py` | The MCP server — one file, pure Python plus the `mcp` library |
 | `session_metrics.py` | Session counting and momentum helpers shared with the server |
-| `tests.py` | 48 unit tests |
+| `tests.py` | 75 unit tests (`uv run tests.py` or `.venv/bin/python tests.py`) |
+| `deployment.md` | Notes for anyone maintaining a deployed copy (edit → test → push → deploy → restart) |
+| `CHANGELOG.md` | Release notes |
 | `vault-starter/` | An empty vault skeleton: folder layout, note templates, one example prompt |
 | `skills/creative-session/` | Optional session-loop skill for agents that support skills (Hermes, Claude Code) — start, capture, guided or verbal wrap-up |
 | `AGENT-README.md` | The guide to hand your agent — conventions, the tools, the house rules. **The most important file.** |
@@ -31,17 +33,47 @@ What it is not: it does not listen to audio (it learns from the words, decisions
 ```bash
 git clone https://github.com/elfvvv10/creative-memory-mcp.git
 cd creative-memory-mcp
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-
-# make it your vault
-cp -r vault-starter ~/creative-vault        # or point at an existing Obsidian vault
 ```
+
+Pick how you want to run it:
+
+**With `uv`** — no venv to manage. `server.py` carries PEP 723 inline metadata, so `uv`
+installs `mcp` and runs it (first run needs network):
+
+```bash
+uv run server.py --init-vault ~/creative-vault              # creates a starter vault there
+CREATIVE_MEMORY_VAULT_PATH=~/creative-vault uv run server.py
+```
+
+**With a venv and pip:**
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python server.py --init-vault ~/creative-vault
+CREATIVE_MEMORY_VAULT_PATH=~/creative-vault .venv/bin/python server.py
+```
+
+`--init-vault` copies `vault-starter/` to a new (or empty) directory and refuses to write into a
+directory that already has files in it. To use an existing Obsidian vault instead, skip it and
+point `CREATIVE_MEMORY_VAULT_PATH` at that folder.
 
 Then:
 
-1. Add the server to your agent's MCP config — see `install/hermes.md` or `install/claude.md` — with `CREATIVE_MEMORY_VAULT_PATH` set to your vault.
+1. Add the server to your agent's MCP config — see `install/hermes.md` or `install/claude.md` — with `CREATIVE_MEMORY_VAULT_PATH` set to your vault. Both `uv run` and venv command forms are shown there.
 2. Ask your agent to **read `AGENT-README.md`** (the file in this repo) and then call `read_creative_status`. Optionally copy `skills/creative-session/` into your agent's skills folder (Hermes: `~/.hermes/skills/`; Claude Code: `~/.claude/skills/`).
 3. Start: copy `vault-starter/templates/track-note.md` into `track-notes/` under a name like `YYMMDD-track-name.md` — or just tell your agent what you're working on and let it create the first note from the template guide.
+
+## Configuration
+
+| Environment variable | Default | What it does |
+|---|---|---|
+| `CREATIVE_MEMORY_VAULT_PATH` | — (required) | The folder the server reads and writes. If it is unset or points somewhere that does not exist, the server prints what to do and exits non-zero at startup. |
+| `CREATIVE_MEMORY_READ_ONLY` | `true` | `false` enables the write tools. |
+| `CREATIVE_MEMORY_BACKUP_ON_WRITE` | `true` | Backs up the note to `<name>.md.bak` before each write. |
+| `CREATIVE_MEMORY_ATTRIBUTION` | unset | Name included in captured session lines: `— <name>, captured via Creative Memory MCP` (unset: `— captured via Creative Memory MCP`). |
+| `CREATIVE_MEMORY_AUTHOR_DEFAULT` | unset | Default author on new intentions and constraints when none is passed. |
+
+These live in your MCP config (or shell) — nothing personal needs to be in the code.
 
 ## The 22 tools
 
@@ -75,15 +107,15 @@ Everything else in the templates is convention, and conventions bend. The full d
 
 ## Requirements
 
-Python 3.11+ and the `mcp` Python library (`pip install -r requirements.txt`). Tested on macOS and Linux.
+Python 3.11+ and the `mcp` Python library 1.x (`mcp>=1.0.0,<2` — the server targets the 1.x `Server` API, not the 2.x release). Either `uv` (it reads the inline metadata in `server.py`), or a venv with `pip install -r requirements.txt`. Tested on macOS and Linux.
 
 ## Tests
 
 ```bash
-.venv/bin/python tests.py
+.venv/bin/python tests.py    # or: uv run tests.py
 ```
 
-48 tests covering the vault graph, parsing, and the tool handlers against a temporary vault.
+75 tests covering the vault graph, parsing, session metrics, configuration, first-run vault handling, and the tool handlers against a temporary vault.
 
 ## License
 
