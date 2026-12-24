@@ -1,12 +1,32 @@
 # Changelog
 
-## Unreleased
+## v0.3.2 — 2026-12-24
 
-- Docs: the `creative-session` skill is now described as **recommended** (bundled automatically by
-  the Hermes plugin; manual copy only for non-plugin setups) instead of optional. Added a
-  "The session skill — use it" section to `AGENT-README.md` so an agent reading the guide knows the
-  skill exists and what it is for; clarified the README quick-start (plugin install includes the
-  skill; the copy step is manual-path only).
+Second cold-agent review (fresh `cmtest` profile) — fixes:
+
+### Session counting and the session loop
+- `read_creativity_streak` now uses the shared `session_dates()` rule (session headings only).
+  Decisions Log bullets no longer count as session days, and `## Session —` / `## Session Wrapup`
+  headings are no longer missed. Streak totals agree with the dashboard's session counts.
+- `write_capture_session` reuses an existing session heading for today (any
+  `## Session[ Note|Wrapup|Reflection] — YYYY-MM-DD`) and appends under it instead of adding a
+  second heading for the same calendar day. Response gains `merged_into_existing_section`.
+
+### Symlinked vault paths
+- `_resolve_vault_path` compares against `VAULT_PATH.resolve()` — a vault path containing a
+  symlink (or a relative path) no longer rejects valid slugs in `resolve_intention`.
+
+### Smaller fixes
+- `read_next_actions`: unworked tracks now say "no sessions logged yet" instead of
+  "cold (Noned since last session)".
+- `mark_session_pending` / `start_session_timer`: a missing `track` returns an error instead of
+  `KeyError`; `duration_minutes` must be a positive integer.
+- `resolve_intention`: body extraction preserves markdown `---` horizontal rules; `resolution`
+  newlines are flattened to one line.
+- Docs: the `creative-session` skill is described as **recommended** (bundled automatically by the
+  Hermes plugin; manual copy only for non-plugin setups) instead of optional; `AGENT-README.md`
+  gains a "The session skill — use it" section; README quick-start clarifies plugin vs manual.
+- Tests 93 → 102. `server.py` / `plugin.json`: version `0.3.2`.
 
 ## v0.3.1 — 2026-12-24
 

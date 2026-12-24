@@ -514,7 +514,7 @@ _intention_dir = _test_vault / "intentions"
 _intention_dir.mkdir(exist_ok=True)
 _intention_file = _intention_dir / "sample-intention.md"
 _intention_file.write_text(
-    "---\ntitle: Sample intention\ntype: intention\nstatus: pending\n---\n\nBody.\n"
+    "---\ntitle: Sample intention\ntype: intention\nstatus: pending\n---\n\nBody.\n\n---\n\nAfter rule.\n"
 )
 _outside_file = _test_vault.parent / "outside-intention.md"
 _outside_text = "---\ntitle: Outside\ntype: intention\nstatus: pending\n---\n\nOutside.\n"
@@ -538,8 +538,70 @@ _res = json.loads(server._handle_resolve_intention(
 check("resolve_intention resolves a valid bare slug",
       _res.get("ok") is True and "status: done" in _intention_file.read_text(),
       str(_res))
+check("resolve_intention preserves horizontal rules in the body",
+      "---\n\nAfter rule." in _intention_file.read_text())
 server.READ_ONLY = _ro_prev2
 _outside_file.unlink()
+
+# Second review fixes: streak counting, same-day captures, symlinked vault, unworked label
+(_test_vault / "track-notes" / "003-streak-track.md").write_text(
+    "# 003 — Streak Track\n\n**Status:** Seed\n\n"
+    "## Decisions Log\n\n- 2020-01-01 — decision date (not a session)\n\n"
+    "## Session — 2020-01-02\n\nActual session.\n"
+)
+(_test_vault / "track-notes" / "004-unworked-track.md").write_text(
+    "# 004 — Unworked Track\n\n**Status:** Seed\n\nNo sessions here.\n"
+)
+_g4 = server.VaultGraph(_test_vault)
+_g4._scan()
+_streak = json.loads(server._handle_read_creativity_streak(_g4, {}))
+check("streak ignores Decisions Log dates",
+      "2020-01-01" not in _streak.get("all_dates", []), str(_streak.get("all_dates")))
+check("streak counts '## Session — date' headings",
+      "2020-01-02" in _streak.get("all_dates", []), str(_streak.get("all_dates")))
+check("streak total matches its date list",
+      _streak.get("total_session_days") == len(_streak.get("all_dates", [])))
+
+_actions = json.loads(server._handle_read_next_actions(_g4, {}))
+_unworked = [a for a in _actions.get("actions", []) if "Unworked" in a.get("title", "")]
+check("unworked track recommendation has no 'None' text",
+      bool(_unworked) and "no sessions logged yet" in _unworked[0].get("recommendation", ""),
+      str(_unworked[:1]))
+
+_missing = json.loads(server._handle_mark_session_pending(_g4, {}))
+check("mark_session_pending missing track returns an error", "error" in _missing)
+_bad_dur = json.loads(server._handle_start_session_timer(
+    _g4, {"track": "004", "duration_minutes": "abc"}))
+check("start_session_timer rejects non-integer duration", "error" in _bad_dur)
+
+_link_vault = _test_vault.parent / "vault-symlink"
+if not _link_vault.exists():
+    _link_vault.symlink_to(_test_vault, target_is_directory=True)
+_prev_vp = server.VAULT_PATH
+server.VAULT_PATH = _link_vault
+try:
+    _rp = server._resolve_vault_path("track-notes/001-test-track.md")
+    check("resolve_vault_path works with a symlinked vault path",
+          _rp == (_test_vault / "track-notes" / "001-test-track.md").resolve(), str(_rp))
+except Exception as _e:
+    check("resolve_vault_path works with a symlinked vault path", False, repr(_e))
+finally:
+    server.VAULT_PATH = _prev_vp
+
+server.READ_ONLY = False
+_today = datetime.now().strftime("%Y-%m-%d")
+_r1 = json.loads(server._handle_write_capture_session(
+    _g4, {"track": "004", "content": "first same-day note"}))
+_r2 = json.loads(server._handle_write_capture_session(
+    _g4, {"track": "004", "content": "second same-day note"}))
+_txt4 = (_test_vault / "track-notes" / "004-unworked-track.md").read_text()
+check("same-day captures reuse one session heading",
+      _r1.get("ok") is True and _r2.get("ok") is True
+      and _txt4.count(f"## Session Note — {_today}") == 1
+      and "first same-day note" in _txt4 and "second same-day note" in _txt4
+      and _r2.get("merged_into_existing_section") is True,
+      f"headings={_txt4.count(f'## Session Note — {_today}')} r2={_r2}")
+server.READ_ONLY = _ro_prev2
 
 
 # ═══════════════════════════════════════════════════════════════════════

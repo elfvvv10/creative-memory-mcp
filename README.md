@@ -8,7 +8,7 @@ The vault is plain markdown (Obsidian-friendly). The server reads it, writes it,
 
 - **22 tools** over one MCP server (stdio)
 - **Local-first** — every note is a `.md` file in a folder you choose; nothing leaves your machine
-- **Read-only by default** — note writes are off until `CREATIVE_MEMORY_READ_ONLY=false`; each note write backs the file up first. The one documented exception: the three session-bookkeeping tools (`log_session`, `mark_session_pending`, `start_session_timer`) still write their small state files under `meta/` while read-only, so the session loop works out of the box
+- **Read-only by default** — note writes are off until `CREATIVE_MEMORY_READ_ONLY=false`; each note write backs up the note file first. The one documented exception: the three session-bookkeeping tools (`log_session`, `mark_session_pending`, `start_session_timer`) still write their small state files under `meta/` while read-only, so the session loop works out of the box (those bookkeeping files are not backed up)
 - **The conventions are the product** — the tools work with any markdown; the starter vault ships one tested way of organising it
 
 What it is not: it does not listen to audio (it learns from the words, decisions and references recorded in your notes, not from your tracks), not a database, not an app, not multi-user.
@@ -20,7 +20,7 @@ What it is not: it does not listen to audio (it learns from the words, decisions
 | `server.py` | The MCP server — one file, pure Python plus the `mcp` library |
 | `session_metrics.py` | Session counting and momentum helpers shared with the server |
 | `plugin.json`, `mcp.json` | Portable Agent Plugins v1 package (Hermes plugin): manifest, settings schema and MCP server declaration |
-| `tests.py` | 93 unit tests (`uv run tests.py` or `.venv/bin/python tests.py`) |
+| `tests.py` | 102 unit tests (`uv run tests.py` or `.venv/bin/python tests.py`) |
 | `deployment.md` | Notes for anyone maintaining a deployed copy (edit → test → push → deploy → restart) |
 | `CHANGELOG.md` | Release notes |
 | `vault-starter/` | An empty vault skeleton: folder layout, note templates, one example prompt |
@@ -130,7 +130,7 @@ Python 3.11+ and the `mcp` Python library 1.x (`mcp>=1.0.0,<2` — the server ta
 .venv/bin/python tests.py    # or: uv run tests.py
 ```
 
-93 tests covering the vault graph, parsing, session metrics, configuration, first-run vault handling, and the tool handlers against a temporary vault.
+102 tests covering the vault graph, parsing, session metrics, configuration, first-run vault handling, and the tool handlers against a temporary vault.
 
 ## License
 

@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "creative-memory",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "A working memory for music producers. Gives your AI agent a long-term memory over a folder of markdown notes — track dashboards, session capture and wrap-ups, cross-track patterns, references and next-session prompts — read or written through one MCP server. Local-first and read-only by default; bundles the creative-session skill.",
   "author": {
     "name": "Andrew Haynes",

@@ -25,7 +25,7 @@ from pathlib import Path
 from datetime import datetime, timedelta
 from collections import defaultdict
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 
 
 def _init_vault(target: str) -> int:
@@ -178,9 +178,10 @@ def _resolve_vault_path(relative: str) -> Path:
     p = Path(str(relative).strip())
     if p.is_absolute():
         raise ValueError("Use a path relative to the vault root, not an absolute path")
-    resolved = (VAULT_PATH / p).resolve()
+    vault_root = VAULT_PATH.resolve()
+    resolved = (vault_root / p).resolve()
     try:
-        resolved.relative_to(VAULT_PATH)
+        resolved.relative_to(vault_root)
     except ValueError as exc:
         raise ValueError("Path must stay inside the configured vault") from exc
     return resolved
@@ -1128,7 +1129,30 @@ def _handle_write_capture_session(g: VaultGraph, arguments: dict) -> str:
             if title_pattern.search(current):
                 current = title_pattern.sub(r'\1\n**Last worked:** ' + today + r'\n', current)
 
-    new_text = current.rstrip() + entry
+    # If today already has a session heading on this track, append under it
+    # instead of creating a second heading for the same calendar day.
+    existing_heading_re = re.compile(
+        rf'^##\s+Session(?:\s+(?:Note|Wrapup|Reflection))?\s*[—–-]?\s*{re.escape(today)}\b',
+        re.MULTILINE,
+    )
+    existing_match = existing_heading_re.search(current)
+    merged_into_existing = False
+    if existing_match:
+        next_heading = re.search(r'^##\s+', current[existing_match.end():], re.MULTILINE)
+        insert_at = (
+            existing_match.end() + next_heading.start()
+            if next_heading else len(current)
+        )
+        addition = f"{content.strip()}{pattern_links}\n\n{attribution}\n"
+        before = current[:insert_at].rstrip()
+        after = current[insert_at:]
+        if after:
+            new_text = before + "\n\n" + addition + "\n" + after.lstrip("\n")
+        else:
+            new_text = before + "\n\n" + addition
+        merged_into_existing = True
+    else:
+        new_text = current.rstrip() + entry
 
     try:
         f.write_text(new_text)
@@ -1145,6 +1169,7 @@ def _handle_write_capture_session(g: VaultGraph, arguments: dict) -> str:
         "session_date": today,
         "type": session_type,
         "detected_patterns": detected_patterns,
+        "merged_into_existing_section": merged_into_existing,
         "message": f"Session captured to {track_path}.",
     }, indent=2)
 
@@ -1196,7 +1221,9 @@ def _handle_mark_session_pending(g: VaultGraph, arguments: dict) -> str:
     If called when a capture is already pending for a different track,
     the response includes a warning so the agent can reconcile.
     """
-    track = arguments["track"]
+    track = arguments.get("track", "")
+    if not track:
+        return json.dumps({"error": "track is required"})
     track_path = g.find_track(track)
     track_id = Path(track_path).stem if track_path else track
 
@@ -1760,8 +1787,15 @@ def _handle_start_session_timer(g: VaultGraph, arguments: dict) -> str:
     detection safety net works regardless of whether the timer was started.
     The timer file is deliberately tiny (~200 bytes) — it's a pointer, not a log.
     """
-    track = arguments["track"]
-    duration_minutes = int(arguments.get("duration_minutes", 15))
+    track = arguments.get("track", "")
+    if not track:
+        return json.dumps({"error": "track is required"})
+    try:
+        duration_minutes = int(arguments.get("duration_minutes", 15))
+    except (TypeError, ValueError):
+        return json.dumps({"error": "duration_minutes must be an integer"})
+    if duration_minutes <= 0:
+        return json.dumps({"error": "duration_minutes must be positive"})
 
     # Resolve track ID
     track_path = g.find_track(track)
@@ -1852,30 +1886,19 @@ def _handle_check_session_timer(g: VaultGraph, arguments: dict) -> str:
 def _handle_read_creativity_streak(g: VaultGraph, arguments: dict) -> str:
     """Compute creativity streak from session dates across all track notes.
 
-    Scans all track notes for session dates (from ## Session Reflection and
-    ## Session Note headers), deduplicates across tracks (same day = 1 session),
-    and calculates current and longest consecutive-day streaks.
+    Scans all track notes for session dates using the shared
+    session_dates() rule (session headings only — Decisions Log dates do
+    not count as sessions), deduplicates across tracks (same day = 1
+    session), and calculates current and longest consecutive-day streaks.
 
     This is a computed view, not a stored artifact — the source of truth is
     the session dates in track notes. No manual maintenance needed.
     """
     now = datetime.now().date()
 
-    # Collect all session dates from all track notes
+    # Collect all session dates from all track notes (single source of truth)
     all_dates: set[str] = set()
-
-    # Regex: ## Session Reflection — 2026-05-22  or  ## Session Note — 2026-05-28
-    session_header_re = re.compile(
-        r'^##\s+Session\s+(?:Reflection|Note)\s+[—–-]\s+(\d{4}-\d{2}-\d{2})',
-        re.IGNORECASE | re.MULTILINE,
-    )
-
-    # Also scan track notes for session dates in Decisions Log entries
-    # e.g. "- 2026-05-08 — Drum groove laid down..."
-    decision_date_re = re.compile(
-        r'^-\s+(\d{4}-\d{2}-\d{2})\s+[—–-]',
-        re.MULTILINE,
-    )
+    tracks_breakdown: list[dict] = []
 
     for rel, node in g.nodes.items():
         if node["type"] != "track":
@@ -1884,15 +1907,16 @@ def _handle_read_creativity_streak(g: VaultGraph, arguments: dict) -> str:
             text = (VAULT_PATH / rel).read_text()
         except Exception:
             continue
-
-        # Extract from session headers (most reliable)
-        for m in session_header_re.finditer(text):
-            all_dates.add(m.group(1))
-
-        # Also extract from decisions log as fallback for sessions
-        # without formal reflection/note headers
-        for m in decision_date_re.finditer(text):
-            all_dates.add(m.group(1))
+        dates = session_dates(text)
+        if not dates:
+            continue
+        all_dates.update(dates)
+        tracks_breakdown.append({
+            "track": node["filename"],
+            "title": node["title"],
+            "session_days": len(dates),
+            "dates": sorted(dates),
+        })
 
     if not all_dates:
         return json.dumps({
@@ -1943,30 +1967,6 @@ def _handle_read_creativity_streak(g: VaultGraph, arguments: dict) -> str:
     # Longest streak
     longest_run = max(runs, key=len)
     longest_streak = len(longest_run)
-
-    # Build per-track breakdown
-    tracks_breakdown: list[dict] = []
-    for rel, node in g.nodes.items():
-        if node["type"] != "track":
-            continue
-        try:
-            text = (VAULT_PATH / rel).read_text()
-        except Exception:
-            continue
-
-        track_dates: set[str] = set()
-        for m in session_header_re.finditer(text):
-            track_dates.add(m.group(1))
-        for m in decision_date_re.finditer(text):
-            track_dates.add(m.group(1))
-
-        if track_dates:
-            tracks_breakdown.append({
-                "track": node["filename"],
-                "title": node["title"],
-                "session_days": len(track_dates),
-                "dates": sorted(track_dates),
-            })
 
     return json.dumps({
         "current_streak": current_streak,
@@ -2312,17 +2312,15 @@ def _handle_resolve_intention(g: VaultGraph, arguments: dict) -> str:
         })
 
     # Extract body — everything after the closing frontmatter delimiter
-    body_lines: list[str] = []
-    fm_dashes = 0
-    for line in current.split("\n"):
-        if line.strip() == "---":
-            fm_dashes += 1
-            if fm_dashes >= 2:
-                continue  # skip the closing delimiter itself
-        if fm_dashes >= 2:
-            body_lines.append(line)
-
-    body = "\n".join(body_lines)
+    # (keep any later '---' lines: they are markdown horizontal rules)
+    lines = current.split("\n")
+    body_start = 0
+    if lines and lines[0].strip() == "---":
+        for i in range(1, len(lines)):
+            if lines[i].strip() == "---":
+                body_start = i + 1
+                break
+    body = "\n".join(lines[body_start:])
 
     now_iso = datetime.now().isoformat()
 
@@ -2338,7 +2336,8 @@ def _handle_resolve_intention(g: VaultGraph, arguments: dict) -> str:
         elif key == "resolved_at":
             new_fm_lines.append(f"resolved_at: {now_iso}")
         elif key == "resolution":
-            new_fm_lines.append(f"resolution: {resolution or 'Resolved.'}")
+            resolution_text = " ".join((resolution or "Resolved.").splitlines()).strip() or "Resolved."
+            new_fm_lines.append(f"resolution: {resolution_text}")
         elif key in fm:
             new_fm_lines.append(f"{key}: {fm[key]}")
         handled.add(key)
@@ -2719,6 +2718,11 @@ def _handle_read_next_actions(g: VaultGraph, arguments: dict) -> str:
             action["recommendation"] = (
                 f"📡 {t['id']} is cooling but has {session_count} session(s) of history. "
                 f"Good candidate if you want to pick up where you left off."
+            )
+        elif momentum_tier == "unworked" or days_since is None:
+            action["recommendation"] = (
+                f"❄️ {t['id']} has no sessions logged yet. "
+                f"Only open it if something specific is pulling you back."
             )
         else:
             action["recommendation"] = (
