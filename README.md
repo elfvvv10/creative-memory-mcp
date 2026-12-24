@@ -20,7 +20,7 @@ What it is not: it does not listen to audio (it learns from the words, decisions
 | `server.py` | The MCP server — one file, pure Python plus the `mcp` library |
 | `session_metrics.py` | Session counting and momentum helpers shared with the server |
 | `plugin.json`, `mcp.json` | Portable Agent Plugins v1 package (Hermes plugin): manifest, settings schema and MCP server declaration |
-| `tests.py` | 106 unit tests (`uv run tests.py` or `.venv/bin/python tests.py`) |
+| `tests.py` | 114 unit tests (`uv run tests.py` or `.venv/bin/python tests.py`) |
 | `deployment.md` | Notes for anyone maintaining a deployed copy (edit → test → push → deploy → restart) |
 | `CHANGELOG.md` | Release notes |
 | `vault-starter/` | An empty vault skeleton: folder layout, note templates, one example prompt |
@@ -130,7 +130,7 @@ Python 3.11+ and the `mcp` Python library 1.x (`mcp>=1.0.0,<2` — the server ta
 .venv/bin/python tests.py    # or: uv run tests.py
 ```
 
-106 tests covering the vault graph, parsing, session metrics, configuration, first-run vault handling, and the tool handlers against a temporary vault.
+114 tests covering the vault graph, parsing, session metrics, configuration, first-run vault handling, and the tool handlers against a temporary vault.
 
 ## License
 

@@ -14,7 +14,26 @@ Third cold-agent probe (fresh `cmtest` profile) — starter-template bug fix:
 - `status` and `last_worked` substitutions also use `count=1`.
 - Tests: capture onto a copy of `vault-starter/templates/track-note.md` (one stamp, placeholder
   replaced, capture body intact) and a fallback note without `Last worked`/`Status` (only the
-  top-level title touched). Tests 103 → 106. `server.py` / `plugin.json`: version `0.3.3`.
+  top-level title touched).
+
+### YAML quoting for `author` and `resolution`
+- New `_yaml_scalar()` helper: simple values (`test-agent`, `Alice Smith`) stay unquoted; values
+  with YAML-significant characters (e.g. a colon in `fixed: gain stage`) are double-quoted and
+  newlines flattened. Used for intention and constraint `author`, and `resolve_intention`
+  `resolution`.
+- `resolve_intention` also re-quotes a preserved `author` value on frontmatter rebuild.
+
+### Inline metadata can no longer override from body text
+- `_parse_inline_metadata` now reads bold `**Key:**` values only from the preamble (before the
+  first `## ` heading), and only fills keys that YAML frontmatter does not already set. Older
+  notes without YAML still parse their top-of-note metadata; bold text in Decisions Log or body
+  prose cannot override `status`, `key`, etc.
+
+### Plugin settings form
+- `plugin.json` `config_schema` now exposes `read_only` (`CREATIVE_MEMORY_READ_ONLY`) and
+  `backup_on_write` (`CREATIVE_MEMORY_BACKUP_ON_WRITE`) as secret-typed env settings so both appear
+  in Settings → Plugins → Creative Memory (enter `true` / `false`; `read_only` defaults true).
+- Tests 103 → 114. `server.py` / `plugin.json`: version `0.3.3`.
 
 ## v0.3.2 — 2026-12-24
 

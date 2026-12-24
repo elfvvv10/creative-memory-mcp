@@ -43,6 +43,18 @@
           "env": "CREATIVE_MEMORY_AUTHOR_DEFAULT",
           "label": "Default author (optional)",
           "description": "Default author for new intentions and constraints. Leave empty for blank."
+        },
+        "read_only": {
+          "type": "secret",
+          "env": "CREATIVE_MEMORY_READ_ONLY",
+          "label": "Read-only mode (true / false)",
+          "description": "Type true (default) to hide and refuse note write tools, or false to enable them. The three session-bookkeeping tools write meta/ either way."
+        },
+        "backup_on_write": {
+          "type": "secret",
+          "env": "CREATIVE_MEMORY_BACKUP_ON_WRITE",
+          "label": "Backup note before each write (true / false)",
+          "description": "Type true (default) to copy a note to <name>.md.bak before each write, or false to disable backups."
         }
       }
     }

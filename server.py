@@ -489,10 +489,17 @@ def _parse_inline_metadata(text: str) -> dict[str, str]:
                 if key and val and key not in ('tags', 'title', 'track_id'):
                     meta[key] = val
 
-    # 2. Parse inline **Key:** Value (overrides YAML if present)
-    for m in _INLINE_META_RE.finditer(text):
+    # 2. Parse inline **Key:** Value from the preamble only (before the first
+    #    '## ' section). YAML frontmatter wins when a key exists in both;
+    #    inline fills keys the frontmatter does not have (older notes store
+    #    status/started inline). Bold text deeper in the note (Decisions Log,
+    #    body prose) must not override metadata.
+    heading = re.search(r'^##\s', text, re.MULTILINE)
+    preamble = text[:heading.start()] if heading else text
+    for m in _INLINE_META_RE.finditer(preamble):
         key = m.group(1).strip().lower().replace(" ", "_")
-        meta[key] = m.group(2).strip()
+        if key not in meta:
+            meta[key] = m.group(2).strip()
 
     return meta
 
@@ -2000,6 +2007,27 @@ def _handle_read_creativity_streak(g: VaultGraph, arguments: dict) -> str:
 _YAML_KV_RE = re.compile(r"^([a-z_]+):\s*(.+)$", re.IGNORECASE)
 
 
+_YAML_PLAIN_SAFE_RE = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9 _./()+\-]*$')
+
+
+def _yaml_scalar(value: str) -> str:
+    """Render a string scalar, quoting only when plain YAML would be unsafe.
+
+    Leaf free-text fields (author, resolution) may contain colons, quotes or
+    other YAML-significant characters — JSON-quote them so Obsidian's parser
+    stays happy. Simple values like ``test-agent`` stay unquoted. Newlines are
+    flattened to spaces.
+    """
+    text = " ".join(str(value).splitlines()).strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'"):
+        text = text[1:-1]
+    if not text:
+        return ""
+    if _YAML_PLAIN_SAFE_RE.fullmatch(text):
+        return text
+    return json.dumps(text, ensure_ascii=False)
+
+
 def _parse_yaml_frontmatter(text: str) -> dict[str, str]:
     """Parse simple YAML frontmatter between --- delimiters.
 
@@ -2226,7 +2254,7 @@ def _handle_write_intention(g: VaultGraph, arguments: dict) -> str:
     if due:
         fm_lines.append(f"due: {due}")
     fm_lines.append(f"recurrence: {recurrence}")
-    fm_lines.append(f"author: {author}")
+    fm_lines.append(f"author: {_yaml_scalar(author)}")
     fm_lines.append("resolved_at: null")
     fm_lines.append("resolution: null")
     fm_lines.append("---")
@@ -2347,7 +2375,9 @@ def _handle_resolve_intention(g: VaultGraph, arguments: dict) -> str:
             new_fm_lines.append(f"resolved_at: {now_iso}")
         elif key == "resolution":
             resolution_text = " ".join((resolution or "Resolved.").splitlines()).strip() or "Resolved."
-            new_fm_lines.append(f"resolution: {resolution_text}")
+            new_fm_lines.append(f"resolution: {_yaml_scalar(resolution_text)}")
+        elif key == "author" and key in fm:
+            new_fm_lines.append(f"author: {_yaml_scalar(fm[key])}")
         elif key in fm:
             new_fm_lines.append(f"{key}: {fm[key]}")
         handled.add(key)
@@ -2540,7 +2570,7 @@ def _handle_write_constraint(g: VaultGraph, arguments: dict) -> str:
         f"scope: {scope}",
         "status: active",
         f"created: {now_iso}",
-        f"author: {author}",
+        f"author: {_yaml_scalar(author)}",
     ]
     if related_notes:
         fm_lines.append(f"related_notes: {related_notes}")

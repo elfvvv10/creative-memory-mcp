@@ -618,6 +618,61 @@ check("same-day captures reuse one session heading",
       f"headings={_txt4.count(f'## Session Note — {_today}')} r2={_r2}")
 server.READ_ONLY = _ro_prev2
 
+# YAML quoting, inline metadata precedence, plugin settings surface
+check("_yaml_scalar leaves simple values plain",
+      server._yaml_scalar("test-agent") == "test-agent"
+      and server._yaml_scalar("Alice Smith") == "Alice Smith"
+      and server._yaml_scalar("") == "",
+      f"{server._yaml_scalar('test-agent')!r} {server._yaml_scalar('Alice Smith')!r}")
+check("_yaml_scalar quotes YAML-significant values",
+      server._yaml_scalar("fixed: gain stage") == '"fixed: gain stage"'
+      and server._yaml_scalar('a "quoted" name') == '"a \\"quoted\\" name"',
+      f"{server._yaml_scalar('fixed: gain stage')!r} {server._yaml_scalar('a \"quoted\" name')!r}")
+_sy_prev_ro = server.READ_ONLY
+server.READ_ONLY = False
+_qi = json.loads(server._handle_write_intention(
+    _g3, {"title": "Quoted author test", "author": "Alice: producer"}))
+check("write_intention quotes author with colon",
+      _qi.get("ok") is True
+      and 'author: "Alice: producer"' in (_test_vault / _qi["path"]).read_text(),
+      str(_qi))
+_qr = json.loads(server._handle_resolve_intention(
+    _g3, {"slug": "quoted-author-test", "resolution": "fixed: gain stage\nsecond line"}))
+_qr_txt = (_test_vault / "intentions" / "quoted-author-test.md").read_text()
+check("resolve_intention quotes resolution with colon + flattened newline",
+      _qr.get("ok") is True
+      and 'resolution: "fixed: gain stage second line"' in _qr_txt
+      and "\nsecond line" not in _qr_txt,
+      str(_qr))
+server.READ_ONLY = _sy_prev_ro
+
+_inline_yaml = (
+    "---\nstatus: Seed\nkey: D minor\n---\n\n# 007 — Meta Track\n\n"
+    "**Key:** Wrong preamble override\n\n## Decisions Log\n\n- **Status:** Superseded\n\n"
+    "**BPM:** 999\n"
+)
+_meta_yaml = server._parse_inline_metadata(_inline_yaml)
+check("YAML frontmatter wins over inline metadata",
+      _meta_yaml.get("status") == "Seed" and _meta_yaml.get("key") == "D minor",
+      str(_meta_yaml))
+check("inline bold metadata in body is not parsed",
+      "bpm" not in _meta_yaml, str(_meta_yaml))
+_inline_old = (
+    "# 008 — Old Track\n\n**Status:** Generate\n**Key:** E minor\n\n"
+    "## Vibe & Direction\n\n**Status:** Body text must not override\n"
+)
+_meta_old = server._parse_inline_metadata(_inline_old)
+check("preamble inline metadata still parsed for older notes",
+      _meta_old.get("status") == "Generate" and _meta_old.get("key") == "E minor",
+      str(_meta_old))
+_plugin_json = json.loads((Path(__file__).parent / "plugin.json").read_text())
+_schema = _plugin_json["extensions"]["com.nousresearch.hermes"]["config_schema"]
+check("plugin settings expose read_only/backup_on_write env mapping",
+      _schema.get("read_only", {}).get("env") == "CREATIVE_MEMORY_READ_ONLY"
+      and _schema.get("backup_on_write", {}).get("env") == "CREATIVE_MEMORY_BACKUP_ON_WRITE"
+      and len(_schema) == 5,
+      str(sorted(_schema)))
+
 # Starter-template capture: placeholder gets stamped, other headings untouched
 _tpl_src = Path(__file__).parent / "vault-starter" / "templates" / "track-note.md"
 _tpl_note = _test_vault / "track-notes" / "005-template-track.md"
