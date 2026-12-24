@@ -23,7 +23,7 @@ Add the server (merge into the existing object if there is one):
       "args": ["/absolute/path/to/creative-memory-mcp/server.py"],
       "env": {
         "CREATIVE_MEMORY_VAULT_PATH": "/absolute/path/to/your/vault",
-        "CREATIVE_MEMORY_READ_ONLY": "false",
+        "CREATIVE_MEMORY_READ_ONLY": "true",
         "CREATIVE_MEMORY_BACKUP_ON_WRITE": "true"
       }
     }
@@ -34,7 +34,13 @@ Add the server (merge into the existing object if there is one):
 Using `uv` instead of a venv? Set `"command": "uv"` and
 `"args": ["run", "/absolute/path/to/creative-memory-mcp/server.py"]` (same `env` block).
 
-Quit Claude Desktop fully and reopen it. The 22 tools should appear in the tools list (the plug icon).
+**Read-only by default.** The examples above set `CREATIVE_MEMORY_READ_ONLY=true`, which gives the
+18 read-only tools. Note writes (session capture, intentions, constraints) stay off until you
+change it to `"false"` — that enables all 22 tools and each note write still backs up to
+`<name>.md.bak` with `CREATIVE_MEMORY_BACKUP_ON_WRITE=true`.
+
+Quit Claude Desktop fully and reopen it. The 18 tools (22 with `CREATIVE_MEMORY_READ_ONLY=false`)
+should appear in the tools list (the plug icon).
 
 ## Claude Code (CLI)
 

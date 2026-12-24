@@ -25,7 +25,7 @@ The point is not "an assistant that takes notes". The point is that things writt
 | `references/` | Reference tracks, design notes, external material | reference |
 | `intentions/` | Commitments, obligations, scheduled tasks | intention |
 | `constraints/` | Executable rules that prevent repeating known mistakes | constraint |
-| `sessions/` | Session notes and wrap-ups (the `read_search_vault` `sessions` scope) | session |
+| `sessions/` | Optional standalone session wrap-up notes (template `templates/session-note.md`; the `read_search_vault` `sessions` scope). The normal session loop does **not** write here — it records `## Session Note — YYYY-MM-DD` inside the track note and the log in `meta/session-log.md`, so this folder stays empty unless you choose to use a separate per-day note | session |
 | `prompts/` | Rituals the producer uses (e.g. a session wrap-up) | — |
 | `templates/` | Starting templates for new notes | template |
 | `meta/` | session log, timer state | meta |
