@@ -465,6 +465,84 @@ server.READ_ONLY, server.ATTRIBUTION, server.AUTHOR_DEFAULT = _old_state
 
 
 # ═══════════════════════════════════════════════════════════════════════
+# Read-only mode gating, tool surface, intention slug validation
+# ═══════════════════════════════════════════════════════════════════════
+
+print("─── Read-only mode & intention slugs ───")
+
+import asyncio as _asyncio  # noqa: E402
+
+# Read-only mode: session-state tools are the documented exception —
+# they keep writing their small meta/ bookkeeping files while note writes stay off.
+import shutil as _shutil  # noqa: E402
+_meta_dir = _test_vault / "meta"
+_shutil.rmtree(_meta_dir, ignore_errors=True)
+_ro_prev = server.READ_ONLY
+server.READ_ONLY = True
+_res = json.loads(server._handle_log_session(_g2, {"bullets": "- ro test"}))
+check("read-only: log_session still works (documented exception)",
+      _res.get("ok") is True, str(_res))
+_res = json.loads(server._handle_mark_session_pending(_g2, {"track": "001"}))
+check("read-only: mark_session_pending still works",
+      _res.get("status") == "marked", str(_res))
+_res = json.loads(server._handle_start_session_timer(_g2, {"track": "001"}))
+check("read-only: start_session_timer still works",
+      _res.get("status") == "started", str(_res))
+check("session-state bookkeeping files created in meta/",
+      (_meta_dir / "session-log.md").exists()
+      and (_meta_dir / "session-state.json").exists()
+      and (_meta_dir / "session-timer.json").exists())
+
+_ro_tools = {t.name for t in _asyncio.run(server.list_tools())}
+check("read-only tool list: note write tools hidden, session-state tools present",
+      not ({"write_constraint", "write_capture_session", "write_intention",
+            "resolve_intention"} & _ro_tools)
+      and {"check_session_timer", "log_session", "start_session_timer",
+           "mark_session_pending"} <= _ro_tools
+      and len(_ro_tools) == 18,
+      f"got {len(_ro_tools)}: {sorted(_ro_tools)}")
+
+server.READ_ONLY = False
+_rw_tools = {t.name for t in _asyncio.run(server.list_tools())}
+check("write-enabled tool list shows all 22 tools",
+      len(_rw_tools) == 22,
+      f"got {len(_rw_tools)}: {sorted(_rw_tools)}")
+server.READ_ONLY = _ro_prev
+
+# resolve_intention rejects slugs that are not a bare filename stem
+_intention_dir = _test_vault / "intentions"
+_intention_dir.mkdir(exist_ok=True)
+_intention_file = _intention_dir / "sample-intention.md"
+_intention_file.write_text(
+    "---\ntitle: Sample intention\ntype: intention\nstatus: pending\n---\n\nBody.\n"
+)
+_outside_file = _test_vault.parent / "outside-intention.md"
+_outside_text = "---\ntitle: Outside\ntype: intention\nstatus: pending\n---\n\nOutside.\n"
+_outside_file.write_text(_outside_text)
+
+_g3 = server.VaultGraph(_test_vault)
+_g3._scan()
+_ro_prev2 = server.READ_ONLY
+server.READ_ONLY = False
+_traversal_slug = "../" * 2 + "outside-intention"
+for _bad_slug in (_traversal_slug, "nested/intention", ".."):
+    _res = json.loads(server._handle_resolve_intention(
+        _g3, {"slug": _bad_slug, "resolution": "should not happen"}))
+    check(f"resolve_intention rejects bad slug {_bad_slug!r}",
+          "error" in _res, str(_res))
+check("resolve_intention bad slug left outside file untouched",
+      _outside_file.read_text() == _outside_text)
+
+_res = json.loads(server._handle_resolve_intention(
+    _g3, {"slug": "sample-intention", "resolution": "done in test"}))
+check("resolve_intention resolves a valid bare slug",
+      _res.get("ok") is True and "status: done" in _intention_file.read_text(),
+      str(_res))
+server.READ_ONLY = _ro_prev2
+_outside_file.unlink()
+
+
+# ═══════════════════════════════════════════════════════════════════════
 # First-run vault: --init-vault and startup refusal
 # ═══════════════════════════════════════════════════════════════════════
 

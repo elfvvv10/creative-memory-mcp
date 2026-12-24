@@ -147,7 +147,7 @@ Body: the rule, stated so it can be checked.
 5. **Contradictions are settled by date.** The newest dated entry wins. The current-state line at the top of `Vibe & Direction` is the truth; `Decisions Log` is history. If two statements conflict and the dates don't settle it, *flag it to the producer* — don't quietly pick one.
 6. **Supersede, don't delete.** Correct a decision with a new dated entry ("… — superseded 2026-01-04").
 7. **Mind the link graph.** Wikilink notes you mention; the graph tools can't see plain text.
-8. **Writes need opt-in.** The server defaults to `CREATIVE_MEMORY_READ_ONLY=true`; with `false`, write tools work and each write backs the file up to `<name>.md.bak` first.
+8. **Writes need opt-in.** The server defaults to `CREATIVE_MEMORY_READ_ONLY=true`: note write tools are hidden and refuse; with `false`, all 22 tools work and each note write backs the file up to `<name>.md.bak` first. One documented exception: `log_session`, `start_session_timer` and `mark_session_pending` still write their small `meta/` bookkeeping files (`session-log.md`, `session-state.json`, `session-timer.json`) in read-only mode — they never touch your notes.
 9. **Token discipline.** Notes grow long over months. Read dashboards and search results, not whole files; don't dump a track note unless asked.
 10. **The producer is the author.** You keep the memory; they make the calls.
 11. **Settings come from the environment, not the code.** Optional: `CREATIVE_MEMORY_ATTRIBUTION` (a name included in capture lines: `— <name>, captured via Creative Memory MCP`) and `CREATIVE_MEMORY_AUTHOR_DEFAULT` (default author for new intentions/constraints). Leave unset when the producer has no preference.

@@ -8,7 +8,7 @@ The vault is plain markdown (Obsidian-friendly). The server reads it, writes it,
 
 - **22 tools** over one MCP server (stdio)
 - **Local-first** — every note is a `.md` file in a folder you choose; nothing leaves your machine
-- **Read-only by default** — write tools are an explicit opt-in; writes back up the file first
+- **Read-only by default** — note writes are off until `CREATIVE_MEMORY_READ_ONLY=false`; each note write backs the file up first. The one documented exception: the three session-bookkeeping tools (`log_session`, `mark_session_pending`, `start_session_timer`) still write their small state files under `meta/` while read-only, so the session loop works out of the box
 - **The conventions are the product** — the tools work with any markdown; the starter vault ships one tested way of organising it
 
 What it is not: it does not listen to audio (it learns from the words, decisions and references recorded in your notes, not from your tracks), not a database, not an app, not multi-user.
@@ -20,7 +20,7 @@ What it is not: it does not listen to audio (it learns from the words, decisions
 | `server.py` | The MCP server — one file, pure Python plus the `mcp` library |
 | `session_metrics.py` | Session counting and momentum helpers shared with the server |
 | `plugin.json`, `mcp.json` | Portable Agent Plugins v1 package (Hermes plugin): manifest, settings schema and MCP server declaration |
-| `tests.py` | 82 unit tests (`uv run tests.py` or `.venv/bin/python tests.py`) |
+| `tests.py` | 93 unit tests (`uv run tests.py` or `.venv/bin/python tests.py`) |
 | `deployment.md` | Notes for anyone maintaining a deployed copy (edit → test → push → deploy → restart) |
 | `CHANGELOG.md` | Release notes |
 | `vault-starter/` | An empty vault skeleton: folder layout, note templates, one example prompt |
@@ -79,7 +79,7 @@ Then (manual install, any client):
 | Environment variable | Default | What it does |
 |---|---|---|
 | `CREATIVE_MEMORY_VAULT_PATH` | — (required) | The folder the server reads and writes. If it is unset or points somewhere that does not exist, the server prints what to do and exits non-zero at startup. |
-| `CREATIVE_MEMORY_READ_ONLY` | `true` | `false` enables the write tools. |
+| `CREATIVE_MEMORY_READ_ONLY` | `true` | `false` enables the note write tools (`write_capture_session`, `write_intention`, `resolve_intention`, `write_constraint`); in read-only they are hidden and refuse. Exception: the session-state tools (`log_session`, `mark_session_pending`, `start_session_timer`) always write their `meta/` bookkeeping files. |
 | `CREATIVE_MEMORY_BACKUP_ON_WRITE` | `true` | Backs up the note to `<name>.md.bak` before each write. |
 | `CREATIVE_MEMORY_ATTRIBUTION` | unset | Name included in captured session lines: `— <name>, captured via Creative Memory MCP` (unset: `— captured via Creative Memory MCP`). |
 | `CREATIVE_MEMORY_AUTHOR_DEFAULT` | unset | Default author on new intentions and constraints when none is passed. |
@@ -126,7 +126,7 @@ Python 3.11+ and the `mcp` Python library 1.x (`mcp>=1.0.0,<2` — the server ta
 .venv/bin/python tests.py    # or: uv run tests.py
 ```
 
-82 tests covering the vault graph, parsing, session metrics, configuration, first-run vault handling, and the tool handlers against a temporary vault.
+93 tests covering the vault graph, parsing, session metrics, configuration, first-run vault handling, and the tool handlers against a temporary vault.
 
 ## License
 

@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.3.1 — 2026-12-24
+
+Fixes from a cold read by a fresh agent (profile test, pre-catalog):
+
+### Read-only mode: session bookkeeping is the documented exception
+- `write_constraint` was still advertised in the read-only tool list even though its handler
+  refused; it is now hidden with the other note write tools (read-only lists 18 tools:
+  15 read-only + `check_session_timer` + the three session-state tools below).
+- **Kept deliberately:** `log_session`, `mark_session_pending` and `start_session_timer` still
+  write their small bookkeeping files under `meta/` (`session-log.md`, `session-state.json`,
+  `session-timer.json`) when `CREATIVE_MEMORY_READ_ONLY=true`. The README, `AGENT-README.md` rule 8
+  and the config table now state that read-only means *no note writes* — those three state files
+  are the one exception, and they never touch your notes.
+
+### `resolve_intention` slug validation
+- `slug` must be a bare filename stem (no path separators, no `..`) and the path is resolved
+  through `_resolve_vault_path("intentions/<slug>.md")` — a crafted slug can no longer reach a
+  file outside the vault.
+- `_resolve_vault_path()` now has a real caller (it was only exercised by tests).
+
+### Tests
+- 82 → 93: read-only tool-list split (note writes hidden; session-state tools still present and
+  working), `resolve_intention` bad-slug rejection + valid slug resolution.
+- `server.py` / `plugin.json`: version `0.3.1`.
+
 ## v0.3.0 — 2026-12-24
 
 Phase 2: the plugin package, plus audit cleanups.

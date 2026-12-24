@@ -25,7 +25,7 @@ from pathlib import Path
 from datetime import datetime, timedelta
 from collections import defaultdict
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 
 def _init_vault(target: str) -> int:
@@ -2264,11 +2264,21 @@ def _handle_resolve_intention(g: VaultGraph, arguments: dict) -> str:
     if not slug:
         return json.dumps({"error": "slug is required"})
 
+    # A slug is a bare filename stem inside intentions/ — never a path.
+    if slug in (".", "..") or "/" in slug or "\\" in slug or Path(slug).name != slug:
+        return json.dumps({
+            "error": f"Invalid intention slug '{slug}': use a filename stem "
+                     "(no path separators or '..')."
+        })
+
     intentions_dir = VAULT_PATH / "intentions"
     if not intentions_dir.exists():
         return json.dumps({"error": "No intentions directory exists yet."})
 
-    f = intentions_dir / f"{slug}.md"
+    try:
+        f = _resolve_vault_path(f"intentions/{slug}.md")
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
 
     if not f.exists():
         available = sorted(p.stem for p in intentions_dir.glob("*.md"))
@@ -3225,6 +3235,14 @@ async def list_tools() -> list[Tool]:
                 "required": ["title"],
             },
         ))
+
+    if READ_ONLY:
+        tools = [
+            t for t in tools
+            if t.name not in (
+                "write_constraint",
+            )
+        ]
 
     return tools
 
