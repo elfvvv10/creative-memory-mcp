@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Docs: the `creative-session` skill is now described as **recommended** (bundled automatically by
+  the Hermes plugin; manual copy only for non-plugin setups) instead of optional. Added a
+  "The session skill — use it" section to `AGENT-README.md` so an agent reading the guide knows the
+  skill exists and what it is for; clarified the README quick-start (plugin install includes the
+  skill; the copy step is manual-path only).
+
 ## v0.3.1 — 2026-12-24
 
 Fixes from a cold read by a fresh agent (profile test, pre-catalog):

@@ -89,8 +89,8 @@ hermes mcp list
 
 and restart Hermes (or your gateway) so the MCP client picks up the new server. In a new conversation, ask the agent to read `AGENT-README.md` from the repo, then call `read_creative_status`.
 
-## Optional: the session skill (manual path only)
+## Recommended: the session skill (manual path only)
 
 Option A installs the skill with the plugin. For a manual setup, copy `skills/creative-session/` to
-`~/.hermes/skills/creative-session/`. Hermes will load it when a session starts or ends and follow
-the session loop (start → capture → wrap-up, guided or verbal).
+`~/.hermes/skills/creative-session/` — recommended, not required. Hermes will load it when a
+session starts or ends and follow the session loop (start → capture → wrap-up, guided or verbal).

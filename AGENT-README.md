@@ -4,6 +4,12 @@ You have an MCP server called **`creative-memory`**. It gives you 22 tools over 
 
 Read this once, then call `read_creative_status` to see where things stand.
 
+## The session skill — use it
+
+If the **`creative-session`** skill is available to you, follow it. It is the recommended routine for a real working session and the producer's preferred script for using this vault: check status and next prompts at the start, capture notes as they happen, then close with the guided five-question wrap-up (or let the producer talk it through and confirm your draft) and write the reflection into the track note. This guide gives you the conventions; the skill is the routine that applies them.
+
+The Hermes plugin installs the skill automatically (it appears as `creative-memory:creative-session`). No skill installed? You can still do all of this yourself with the tools below — the skill is recommended, not required.
+
 ## What this is
 
 A vault is an Obsidian-style folder of plain `.md` files. The producer writes notes about their tracks; you read them, keep them current, and write new ones. The server reads and writes those files through the tools — no database, no cloud, no audio.

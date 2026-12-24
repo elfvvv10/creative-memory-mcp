@@ -24,7 +24,7 @@ What it is not: it does not listen to audio (it learns from the words, decisions
 | `deployment.md` | Notes for anyone maintaining a deployed copy (edit → test → push → deploy → restart) |
 | `CHANGELOG.md` | Release notes |
 | `vault-starter/` | An empty vault skeleton: folder layout, note templates, one example prompt |
-| `skills/creative-session/` | Optional session-loop skill for agents that support skills (Hermes, Claude Code) — start, capture, guided or verbal wrap-up |
+| `skills/creative-session/` | **Recommended** session-loop skill for agents that support skills (Hermes, Claude Code) — start, capture, guided or verbal wrap-up. Bundled and enabled automatically by the Hermes plugin; manual installs copy it |
 | `AGENT-README.md` | The guide to hand your agent — conventions, the tools, the house rules. **The most important file.** |
 | `install/` | MCP config snippets: `hermes.md`, `claude.md` |
 | `README.md` | This file |
@@ -59,20 +59,24 @@ directory that already has files in it. To use an existing Obsidian vault instea
 point `CREATIVE_MEMORY_VAULT_PATH` at that folder.
 
 **Hermes users — install the plugin:** the repo is a portable Agent Plugins v1 package
-(`plugin.json` + `mcp.json` + the skill), so one command installs the server and the skill together:
+(`plugin.json` + `mcp.json` + the skill), so one command installs the server and the
+**recommended** `creative-session` skill together — no separate skill step:
 
 ```bash
 hermes plugins install elfvvv10/creative-memory-mcp
 ```
 
-Then set the vault path in Settings → Plugins → Creative Memory (or `hermes plugins config creative-memory`)
-and enable the plugin — `install/hermes.md` walks through it. The manual `config.yaml` path still works too.
+The skill gives your agent the session routine (start → capture → guided or verbal wrap-up)
+alongside the conventions in `AGENT-README.md`. Then set the vault path in Settings → Plugins →
+Creative Memory (or `hermes plugins config creative-memory`) and enable the plugin —
+`install/hermes.md` walks through it. The manual `config.yaml` path still works too.
 
-Then (manual install, any client):
+Then, for a **manual (non-plugin) setup**, any client:
 
 1. Add the server to your agent's MCP config — see `install/hermes.md` or `install/claude.md` — with `CREATIVE_MEMORY_VAULT_PATH` set to your vault. Both `uv run` and venv command forms are shown there.
-2. Ask your agent to **read `AGENT-README.md`** (the file in this repo) and then call `read_creative_status`. Optionally copy `skills/creative-session/` into your agent's skills folder (Hermes: `~/.hermes/skills/`; Claude Code: `~/.claude/skills/`).
-3. Start: copy `vault-starter/templates/track-note.md` into `track-notes/` under a name like `YYMMDD-track-name.md` — or just tell your agent what you're working on and let it create the first note from the template guide.
+2. Ask your agent to **read `AGENT-README.md`** (the file in this repo) and then call `read_creative_status`.
+3. **Recommended — install the session skill:** copy `skills/creative-session/` into your agent's skills folder (Hermes manual: `~/.hermes/skills/`; Claude Code: `~/.claude/skills/`). The skill is the session routine (start → capture → wrap-up); without it your agent still has every tool and the conventions, just not the routine.
+4. Start: copy `vault-starter/templates/track-note.md` into `track-notes/` under a name like `YYMMDD-track-name.md` — or just tell your agent what you're working on and let it create the first note from the template guide.
 
 ## Configuration
 
