@@ -24,16 +24,21 @@ Third cold-agent probe (fresh `cmtest` profile) — starter-template bug fix:
 - `resolve_intention` also re-quotes a preserved `author` value on frontmatter rebuild.
 
 ### Inline metadata can no longer override from body text
-- `_parse_inline_metadata` now reads bold `**Key:**` values only from the preamble (before the
-  first `## ` heading), and only fills keys that YAML frontmatter does not already set. Older
-  notes without YAML still parse their top-of-note metadata; bold text in Decisions Log or body
-  prose cannot override `status`, `key`, etc.
+- `_parse_inline_metadata` reads bold `**Key:**` values from the preamble and the top summary
+  sections (Vibe & Direction, Element Inventory, ...) — stopping at the first `## Session`,
+  `## Decisions Log`, `## Next Session Prompts`, `## Parking Lot` or `## Scope Discipline`
+  heading. YAML frontmatter wins when a key exists in both, and within the inline scan the first
+  occurrence of a key wins top-down. Older notes without YAML still parse their top-of-note
+  metadata; bold text in Decisions Log or session notes cannot override `status`, `key`, etc.
+  (Fixes the review regression where the starter template's `**Last worked:**` under
+  `## Vibe & Direction` stopped being parsed.)
 
 ### Plugin settings form
 - `plugin.json` `config_schema` now exposes `read_only` (`CREATIVE_MEMORY_READ_ONLY`) and
   `backup_on_write` (`CREATIVE_MEMORY_BACKUP_ON_WRITE`) as secret-typed env settings so both appear
   in Settings → Plugins → Creative Memory (enter `true` / `false`; `read_only` defaults true).
-- Tests 103 → 114. `server.py` / `plugin.json`: version `0.3.3`.
+- Tests 103 → 117; `tests.py` f-string syntax made Python 3.11-compatible (documented minimum).
+  `server.py` / `plugin.json`: version `0.3.3`.
 
 ## v0.3.2 — 2026-12-24
 

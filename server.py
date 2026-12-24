@@ -489,14 +489,17 @@ def _parse_inline_metadata(text: str) -> dict[str, str]:
                 if key and val and key not in ('tags', 'title', 'track_id'):
                     meta[key] = val
 
-    # 2. Parse inline **Key:** Value from the preamble only (before the first
-    #    '## ' section). YAML frontmatter wins when a key exists in both;
-    #    inline fills keys the frontmatter does not have (older notes store
-    #    status/started inline). Bold text deeper in the note (Decisions Log,
-    #    body prose) must not override metadata.
-    heading = re.search(r'^##\s', text, re.MULTILINE)
-    preamble = text[:heading.start()] if heading else text
-    for m in _INLINE_META_RE.finditer(preamble):
+    # 2. Parse inline **Key:** Value from the preamble and the top summary
+    #    sections (Vibe & Direction, Element Inventory, ...) — stop at the
+    #    first session/log section so bold prose in decisions or session notes
+    #    cannot override metadata. YAML frontmatter wins; within the inline
+    #    scan the first occurrence of a key wins (top-down).
+    boundary = re.search(
+        r'^##\s+(?:Session\b|Decisions Log\b|Next Session Prompts\b|Parking Lot\b|Scope Discipline\b)',
+        text, re.MULTILINE | re.IGNORECASE,
+    )
+    metadata_scope = text[:boundary.start()] if boundary else text
+    for m in _INLINE_META_RE.finditer(metadata_scope):
         key = m.group(1).strip().lower().replace(" ", "_")
         if key not in meta:
             meta[key] = m.group(2).strip()

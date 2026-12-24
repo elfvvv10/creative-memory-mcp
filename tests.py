@@ -624,10 +624,11 @@ check("_yaml_scalar leaves simple values plain",
       and server._yaml_scalar("Alice Smith") == "Alice Smith"
       and server._yaml_scalar("") == "",
       f"{server._yaml_scalar('test-agent')!r} {server._yaml_scalar('Alice Smith')!r}")
+_dq_val = 'a "quoted" name'
 check("_yaml_scalar quotes YAML-significant values",
       server._yaml_scalar("fixed: gain stage") == '"fixed: gain stage"'
-      and server._yaml_scalar('a "quoted" name') == '"a \\"quoted\\" name"',
-      f"{server._yaml_scalar('fixed: gain stage')!r} {server._yaml_scalar('a \"quoted\" name')!r}")
+      and server._yaml_scalar(_dq_val) == '"a \\"quoted\\" name"',
+      f"{server._yaml_scalar('fixed: gain stage')!r} {server._yaml_scalar(_dq_val)!r}")
 _sy_prev_ro = server.READ_ONLY
 server.READ_ONLY = False
 _qi = json.loads(server._handle_write_intention(
@@ -665,6 +666,15 @@ _meta_old = server._parse_inline_metadata(_inline_old)
 check("preamble inline metadata still parsed for older notes",
       _meta_old.get("status") == "Generate" and _meta_old.get("key") == "E minor",
       str(_meta_old))
+_inline_summary = (
+    "# 009 — Summary Track\n\n## Vibe & Direction\n\n**Last worked:** 2026-12-17\n\n"
+    "Some direction.\n\n## Session Note — 2026-12-09\n\n**Last worked:** 2026-12-09\n"
+)
+_meta_summary = server._parse_inline_metadata(_inline_summary)
+check("inline metadata read from top summary sections, first match wins",
+      _meta_summary.get("last_worked") == "2026-12-17", str(_meta_summary))
+check("bold metadata inside session notes ignored",
+      _meta_summary.get("last_worked") != "2026-12-09", str(_meta_summary))
 _plugin_json = json.loads((Path(__file__).parent / "plugin.json").read_text())
 _schema = _plugin_json["extensions"]["com.nousresearch.hermes"]["config_schema"]
 check("plugin settings expose read_only/backup_on_write env mapping",
@@ -700,6 +710,9 @@ check("template capture replaces the Last worked placeholder",
 check("template capture does not stamp inside other sections",
       _tpl_txt.count(f"**Last worked:** {_today5}") == 1
       and "first capture on starter template" in _tpl_txt)
+check("template last_worked is parsed after capture",
+      server._parse_inline_metadata(_tpl_txt).get("last_worked") == _today5,
+      str(server._parse_inline_metadata(_tpl_txt)))
 _fres = json.loads(server._handle_write_capture_session(
     _g5, {"track": "006", "content": "fallback capture"}))
 _fb_txt = _fb_note.read_text()
