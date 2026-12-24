@@ -47,7 +47,7 @@ should appear in the tools list (the plug icon).
 ```bash
 claude mcp add creative-memory \
   -e CREATIVE_MEMORY_VAULT_PATH=/absolute/path/to/your/vault \
-  -e CREATIVE_MEMORY_READ_ONLY=false \
+  -e CREATIVE_MEMORY_READ_ONLY=true \
   -e CREATIVE_MEMORY_BACKUP_ON_WRITE=true \
   -- /absolute/path/to/creative-memory-mcp/.venv/bin/python /absolute/path/to/creative-memory-mcp/server.py
 ```
