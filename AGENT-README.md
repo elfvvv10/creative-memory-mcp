@@ -66,10 +66,10 @@ Heading: `## Session Note — YYYY-MM-DD` (an en dash, em dash or hyphen all wor
 
 - **One session = one calendar day.** Three notes on the same day count as one session.
 - **Session count = distinct session dates**, and **last worked = the newest date** (derived from the headings — never argue with it).
-- **Order:** entries are dated, so either order works — `write_capture_session` appends to the end of the note. Newest-first at the top is a nicer read if you are writing the section yourself (and remember the `**Last worked:**` stamps); it is not required.
+- **Order:** entries are dated, so either order works — `write_capture_session` appends to the end of the note. Newest-first at the top is a nicer read if you are writing the section yourself (update `**Last worked:**` to the session date when you do); it is not required.
 - A session note records **what happened and what the producer said**. Quote their words where the wording matters. Do not write a debrief they didn't give.
 
-`## Session Reflection — YYYY-MM-DD` is for the producer's answers to a wrap-up (see `prompts/session-wrapup.md`). A wrap-up can run two ways, and the producer chooses on the day: **guided** — you ask the five questions from that file one at a time — or **verbal** — they give a freeform debrief and you pre-populate the five answers from what they said for them to confirm or edit. In both: never answer a question they didn't answer (leave it blank, "not answered"), and if they skip the wrap-up, record "wrap-up declined" in one line rather than writing one.
+`## Session Reflection — YYYY-MM-DD` is for the producer's answers to a wrap-up (see `prompts/session-wrapup.md`). A wrap-up can run two ways, and the producer chooses on the day: **guided** — you ask the five questions from that file one at a time — or **verbal** — they give a freeform debrief and you pre-populate the five answers from what they said for them to confirm or edit. If the producer already gave a freeform brain-dump for capture this session, treat that as the start of verbal mode: draft the five from their words and ask them to confirm or fill the gaps rather than asking all five cold. In both: never answer a question they didn't answer (leave it blank, "not answered"), and if they skip the wrap-up, record "wrap-up declined" in one line rather than writing one.
 
 ### Pattern notes — `production-flows/*.md`
 
@@ -119,7 +119,7 @@ Body: the rule, stated so it can be checked.
 
 **Reading the vault**
 - `read_creative_status` — start here. Snapshot of the vault: active tracks, patterns, link stats, what needs attention
-- `read_track_dashboard` — the full dashboard for one track. **Call this before writing anything to a track.** Sections are trimmed to ~500–800 characters, so it is a safe way to orient without loading the file
+- `read_track_dashboard` — the full dashboard for one track. **Call this before writing anything to a track.** Sections are trimmed to ~500–800 characters, so it is a safe way to orient without loading the file. (`session.current_session` is the optional legacy `## Current Session` scratch section, which may carry `**valid_until:** YYYY-MM-DD`; it is empty when the note has no such section — it is not today's Session Note.)
 - `read_search_vault` — search, scoped to `tracks`, `patterns`, `references`, `sessions` or `all`
 - `read_patterns` — every pattern and which tracks use them
 - `read_cross_track_query` — tracks sharing a pattern, reference, technique, key or status
@@ -139,6 +139,8 @@ Body: the rule, stated so it can be checked.
 - `start_session_timer` / `check_session_timer` / `mark_session_pending` — timer and pending flags
 - `log_session` — append a 3–5 bullet entry to `meta/session-log.md`
 - `write_capture_session` — append a dated `## Session Note — <today>` to a track note, auto-linking patterns it detects
+
+Track-note creation and other note edits (reflection, Next Session Prompts, Decisions Log, current state) are plain markdown edits with your file tools — there is no MCP tool that creates or rewrites a whole track note.
 
 **Intentions and constraints**
 - `read_intentions` / `write_intention` / `resolve_intention`
@@ -162,7 +164,8 @@ Body: the rule, stated so it can be checked.
 
 1. `read_creative_status` → it will say the vault is empty or nearly empty.
 2. The vault skeleton came from `vault-starter/` in the repo you installed from — use its folder layout and `templates/`. (If there is no vault yet, `server.py --init-vault <path>` creates one from the starter; it will not write into a non-empty directory.)
-3. Backfill nothing. The first session note is what *they* did and said today.
+3. Creating a track note from `templates/track-note.md`: fill the frontmatter placeholders (`title`, `track_id`, `created`) and write real content (including a dated `**Current state (YYYY-MM-DD):**` line). `write_capture_session` fills `**Last worked:**` and the `## Session Note — YYYY-MM-DD` heading on first capture — or date them yourself when you create the note.
+4. Backfill nothing. The first session note is what *they* did and said today.
 
 ## If something looks wrong
 

@@ -25,7 +25,7 @@ from pathlib import Path
 from datetime import datetime, timedelta
 from collections import defaultdict
 
-__version__ = "0.3.3"
+__version__ = "0.3.4"
 
 
 def _init_vault(target: str) -> int:
@@ -466,13 +466,17 @@ class VaultGraph:
 _INLINE_META_RE = re.compile(r"\*\*([^*]+?):\*\*\s*(.+)")
 
 
+_PLACEHOLDER_META_VALUES = {"YYYY-MM-DD", "YYMMDD"}
+
+
 def _parse_inline_metadata(text: str) -> dict[str, str]:
     """Parse metadata from YAML frontmatter and **Key:** Value inline blocks.
 
-    One parser for track metadata.
-    YAML frontmatter (between --- markers) is parsed first; inline **Key:**
-    overrides (older notes may store status/started inline, while newer
-    ones use YAML frontmatter — both must resolve).
+    One parser for track metadata. YAML frontmatter is parsed first and wins;
+    inline **Key:** values from the preamble and top summary sections fill the
+    keys the frontmatter doesn't set (older notes store status/started inline).
+    Template placeholders such as ``YYYY-MM-DD`` are ignored rather than
+    returned as if they were values.
     """
     meta: dict[str, str] = {}
 
@@ -486,7 +490,8 @@ def _parse_inline_metadata(text: str) -> dict[str, str]:
                 key, _, val = line.partition(':')
                 key = key.strip().lower().replace(' ', '_')
                 val = val.strip().strip('"\'')
-                if key and val and key not in ('tags', 'title', 'track_id'):
+                if (key and val and val not in _PLACEHOLDER_META_VALUES
+                        and key not in ('tags', 'title', 'track_id')):
                     meta[key] = val
 
     # 2. Parse inline **Key:** Value from the preamble and the top summary
@@ -501,8 +506,9 @@ def _parse_inline_metadata(text: str) -> dict[str, str]:
     metadata_scope = text[:boundary.start()] if boundary else text
     for m in _INLINE_META_RE.finditer(metadata_scope):
         key = m.group(1).strip().lower().replace(" ", "_")
-        if key not in meta:
-            meta[key] = m.group(2).strip()
+        val = m.group(2).strip()
+        if key not in meta and val not in _PLACEHOLDER_META_VALUES:
+            meta[key] = val
 
     return meta
 
@@ -667,6 +673,10 @@ def _find_unlinked_mentions(text: str, graph: VaultGraph, source_path: str) -> l
     }
 
     for rel, node in graph.nodes.items():
+        # Templates and meta bookkeeping are not link targets — their generic
+        # stems ("pattern-note" → "pattern") would fire on ordinary prose.
+        if node.get("type") in ("template", "meta"):
+            continue
         stem = Path(rel).stem
         if len(stem) < 7:
             continue
@@ -1156,6 +1166,24 @@ def _handle_write_capture_session(g: VaultGraph, arguments: dict) -> str:
         re.MULTILINE,
     )
     existing_match = existing_heading_re.search(current)
+    if not existing_match:
+        # Fresh note copied from the starter template: a placeholder heading
+        # `## Session Note — YYYY-MM-DD` is today's section once dated.
+        placeholder_heading_re = re.compile(
+            r'^##\s+Session(?:\s+(?:Note|Wrapup|Reflection))?\s*[—–-]?\s*YYYY-MM-DD\b',
+            re.MULTILINE,
+        )
+        placeholder_match = placeholder_heading_re.search(current)
+        if placeholder_match:
+            dated = current[placeholder_match.start():placeholder_match.end()].replace(
+                "YYYY-MM-DD", today
+            )
+            current = (
+                current[:placeholder_match.start()]
+                + dated
+                + current[placeholder_match.end():]
+            )
+            existing_match = existing_heading_re.search(current)
     merged_into_existing = False
     if existing_match:
         next_heading = re.search(r'^##\s+', current[existing_match.end():], re.MULTILINE)

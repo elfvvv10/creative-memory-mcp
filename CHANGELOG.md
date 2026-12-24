@@ -1,5 +1,39 @@
 # Changelog
 
+## v0.3.4 — 2026-12-24
+
+Fresh-vault first-run test (`cmtest` profile, fresh starter vault) — fixes:
+
+### First-run template handling
+- `write_capture_session` adopts a starter-template placeholder session heading
+  (`## Session Note — YYYY-MM-DD`) as today's section — it dates the heading in place instead of
+  adding a second `## Session Note — <today>` beside the placeholder.
+- `_parse_inline_metadata` ignores template placeholder values (`YYYY-MM-DD`, `YYMMDD`) rather
+  than returning them as metadata; `read_track_dashboard` no longer reports
+  `last_worked: "YYYY-MM-DD"` before the first capture.
+
+### Link suggestions
+- `_find_unlinked_mentions` (used by `read_track_dashboard`) now skips `template` and `meta` notes,
+  so `templates/pattern-note.md` no longer fires on the word "pattern" in ordinary prose.
+  (`read_suggest_links` already skipped these types.)
+
+### Docs and skill
+- `AGENT-README.md` and the `creative-session` skill now state explicitly that track-note creation
+  and other note edits (reflection, Next Session Prompts, Decisions Log, current state) are plain
+  markdown edits with file tools — there is no MCP tool that creates or rewrites a track note.
+- Documented `session.current_session` in `read_track_dashboard` as the optional legacy
+  `## Current Session` scratch section (may carry `**valid_until:** YYYY-MM-DD`), empty when the
+  note has no such section — not today's Session Note.
+- `creative-session` skill: start-of-session step covers creating a first note from
+  `templates/track-note.md`; wrap-up guidance says a brain-dump already captured this session
+  starts verbal mode (pre-fill the five from it, confirm with the producer, rather than asking all
+  five cold); step 4 notes that `write_capture_session` stamps `**Last worked:**` and asks for a
+  dated `**Current state (YYYY-MM-DD):**` line when creating a note.
+- `AGENT-README.md` first-run section explains the template's placeholders: fill the frontmatter,
+  `**Current state**` line and real content; `**Last worked:**` and the session heading are filled
+  on first capture (or date them yourself).
+- Tests 117 → 121. `server.py` / `plugin.json`: version `0.3.4`.
+
 ## v0.3.3 — 2026-12-24
 
 Third cold-agent probe (fresh `cmtest` profile) — starter-template bug fix:

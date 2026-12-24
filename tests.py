@@ -685,8 +685,13 @@ check("plugin settings expose read_only/backup_on_write env mapping",
 
 # Starter-template capture: placeholder gets stamped, other headings untouched
 _tpl_src = Path(__file__).parent / "vault-starter" / "templates" / "track-note.md"
+_tpl_raw = _tpl_src.read_text()
+_tpl_raw_meta = server._parse_inline_metadata(_tpl_raw)
+check("template placeholder dates are ignored as metadata",
+      not _tpl_raw_meta.get("last_worked") and not _tpl_raw_meta.get("created"),
+      str(_tpl_raw_meta))
 _tpl_note = _test_vault / "track-notes" / "005-template-track.md"
-_tpl_note.write_text(_tpl_src.read_text())
+_tpl_note.write_text(_tpl_raw)
 _fb_note = _test_vault / "track-notes" / "006-fallback-track.md"
 _fb_note.write_text(
     "# 006 — Fallback Track\n\nIntro paragraph.\n\n"
@@ -710,6 +715,10 @@ check("template capture replaces the Last worked placeholder",
 check("template capture does not stamp inside other sections",
       _tpl_txt.count(f"**Last worked:** {_today5}") == 1
       and "first capture on starter template" in _tpl_txt)
+check("template capture dates the placeholder Session Note heading in place",
+      _tpl_txt.count(f"## Session Note — {_today5}") == 1
+      and "## Session Note — YYYY-MM-DD" not in _tpl_txt,
+      f"headings={_tpl_txt.count(f'## Session Note — {_today5}')}")
 check("template last_worked is parsed after capture",
       server._parse_inline_metadata(_tpl_txt).get("last_worked") == _today5,
       str(server._parse_inline_metadata(_tpl_txt)))
@@ -721,6 +730,20 @@ check("fallback Last worked insert only touches the top-level title",
       and _fb_txt.startswith(f"# 006 — Fallback Track\n\n**Last worked:** {_today5}\n")
       and _fres.get("ok") is True,
       f"count={_fb_txt.count(f'**Last worked:** {_today5}')} head={_fb_txt[:80]!r}")
+# Link suggestions must not target templates/meta notes
+(_test_vault / "templates").mkdir(exist_ok=True)
+(_test_vault / "templates" / "pattern-note.md").write_text("# Pattern name\n")
+_g6 = server.VaultGraph(_test_vault)
+_g6._scan()
+check("template note is indexed as type template",
+      _g6.nodes.get("templates/pattern-note.md", {}).get("type") == "template",
+      str(_g6.nodes.get("templates/pattern-note.md", {}).get("type")))
+_unlinked_tpl = server._find_unlinked_mentions(
+    "Tried a MIDI pattern and it sounded good.\n", _g6, "track-notes/004-unworked-track.md")
+check("unlinked mentions ignore template/meta notes",
+      not any("templates/" in m.get("suggested_target", "") for m in _unlinked_tpl),
+      str(_unlinked_tpl))
+
 server.ATTRIBUTION = _prev_att5
 server.READ_ONLY = _ro_prev2
 
