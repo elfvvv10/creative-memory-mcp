@@ -618,6 +618,44 @@ check("same-day captures reuse one session heading",
       f"headings={_txt4.count(f'## Session Note — {_today}')} r2={_r2}")
 server.READ_ONLY = _ro_prev2
 
+# Starter-template capture: placeholder gets stamped, other headings untouched
+_tpl_src = Path(__file__).parent / "vault-starter" / "templates" / "track-note.md"
+_tpl_note = _test_vault / "track-notes" / "005-template-track.md"
+_tpl_note.write_text(_tpl_src.read_text())
+_fb_note = _test_vault / "track-notes" / "006-fallback-track.md"
+_fb_note.write_text(
+    "# 006 — Fallback Track\n\nIntro paragraph.\n\n"
+    "## Next Session Prompts\n\n1. Something to do.\n"
+)
+_g5 = server.VaultGraph(_test_vault)
+_g5._scan()
+_prev_att5 = server.ATTRIBUTION
+server.ATTRIBUTION = ""
+server.READ_ONLY = False
+_today5 = datetime.now().strftime("%Y-%m-%d")
+_tres = json.loads(server._handle_write_capture_session(
+    _g5, {"track": "005", "content": "first capture on starter template"}))
+_tpl_txt = _tpl_note.read_text()
+check("template capture replaces the Last worked placeholder",
+      _tpl_txt.count("**Last worked:**") == 1
+      and f"**Last worked:** {_today5}" in _tpl_txt
+      and "**Last worked:** YYYY-MM-DD" not in _tpl_txt
+      and _tres.get("ok") is True,
+      f"count={_tpl_txt.count('**Last worked:**')} res={_tres}")
+check("template capture does not stamp inside other sections",
+      _tpl_txt.count(f"**Last worked:** {_today5}") == 1
+      and "first capture on starter template" in _tpl_txt)
+_fres = json.loads(server._handle_write_capture_session(
+    _g5, {"track": "006", "content": "fallback capture"}))
+_fb_txt = _fb_note.read_text()
+check("fallback Last worked insert only touches the top-level title",
+      _fb_txt.count(f"**Last worked:** {_today5}") == 1
+      and _fb_txt.startswith(f"# 006 — Fallback Track\n\n**Last worked:** {_today5}\n")
+      and _fres.get("ok") is True,
+      f"count={_fb_txt.count(f'**Last worked:** {_today5}')} head={_fb_txt[:80]!r}")
+server.ATTRIBUTION = _prev_att5
+server.READ_ONLY = _ro_prev2
+
 
 # ═══════════════════════════════════════════════════════════════════════
 # First-run vault: --init-vault and startup refusal

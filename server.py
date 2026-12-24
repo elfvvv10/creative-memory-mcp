@@ -25,7 +25,7 @@ from pathlib import Path
 from datetime import datetime, timedelta
 from collections import defaultdict
 
-__version__ = "0.3.2"
+__version__ = "0.3.3"
 
 
 def _init_vault(target: str) -> int:
@@ -1115,19 +1115,29 @@ def _handle_write_capture_session(g: VaultGraph, arguments: dict) -> str:
 
     # Bump the **Last worked:** metadata field so momentum scoring stays accurate.
     # This is the primary timestamp that read_next_actions relies on.
-    last_worked_pattern = re.compile(r'\*\*Last worked:\*\* \d{4}-\d{2}-\d{2}')
+    # Match the starter-template placeholder (YYYY-MM-DD) as well as real dates.
+    last_worked_pattern = re.compile(
+        r'\*\*Last worked:\*\* (?:\d{4}-\d{2}-\d{2}|YYYY-MM-DD)'
+    )
     if last_worked_pattern.search(current):
-        current = last_worked_pattern.sub(f'**Last worked:** {today}', current)
+        current = last_worked_pattern.sub(
+            f'**Last worked:** {today}', current, count=1
+        )
     else:
         # Track note doesn't have a Last worked field yet — add it after Status
         status_pattern = re.compile(r'(\*\*Status:.*\*\*\n)')
         if status_pattern.search(current):
-            current = status_pattern.sub(r'\1**Last worked:** ' + today + r'\n', current)
+            current = status_pattern.sub(
+                lambda m: m.group(1) + f'**Last worked:** {today}\n', current, count=1
+            )
         else:
-            # Fallback: insert after the title line
-            title_pattern = re.compile(r'(# .+\n)')
+            # Fallback: insert after the top-level title (single '# ', not '## ')
+            title_pattern = re.compile(r'(^# .+\n)', re.MULTILINE)
             if title_pattern.search(current):
-                current = title_pattern.sub(r'\1\n**Last worked:** ' + today + r'\n', current)
+                current = title_pattern.sub(
+                    lambda m: m.group(1) + f'\n**Last worked:** {today}\n',
+                    current, count=1,
+                )
 
     # If today already has a session heading on this track, append under it
     # instead of creating a second heading for the same calendar day.

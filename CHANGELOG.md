@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.3.3 — 2026-12-24
+
+Third cold-agent probe (fresh `cmtest` profile) — starter-template bug fix:
+
+### `write_capture_session` and the starter template
+- The `**Last worked:**` fallback no longer stamps inside every section when a note lacks a real
+  dated `**Last worked:**` and a bold `**Status:**` line. The title regex is anchored to a single
+  `# ` heading (`^# `, `re.MULTILINE`, `count=1`) — previously `# .+\n` matched the second `#` of
+  every `## ` heading and `re.sub` replaced all of them.
+- The starter template's `**Last worked:** YYYY-MM-DD` placeholder is now matched and replaced in
+  place instead of falling through to the fallback.
+- `status` and `last_worked` substitutions also use `count=1`.
+- Tests: capture onto a copy of `vault-starter/templates/track-note.md` (one stamp, placeholder
+  replaced, capture body intact) and a fallback note without `Last worked`/`Status` (only the
+  top-level title touched). Tests 103 → 106. `server.py` / `plugin.json`: version `0.3.3`.
+
 ## v0.3.2 — 2026-12-24
 
 Second cold-agent review (fresh `cmtest` profile) — fixes:
