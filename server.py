@@ -2356,7 +2356,7 @@ def _handle_resolve_intention(g: VaultGraph, arguments: dict) -> str:
 
     return json.dumps({
         "ok": True,
-        "path": str(f.relative_to(VAULT_PATH)),
+        "path": str(f.relative_to(VAULT_PATH.resolve())),
         "slug": slug,
         "resolved_at": now_iso,
         "previous_status": fm.get("status", "unknown"),

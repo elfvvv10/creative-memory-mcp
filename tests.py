@@ -583,6 +583,21 @@ try:
     _rp = server._resolve_vault_path("track-notes/001-test-track.md")
     check("resolve_vault_path works with a symlinked vault path",
           _rp == (_test_vault / "track-notes" / "001-test-track.md").resolve(), str(_rp))
+
+    _sym_intention = _intention_dir / "symlink-intention.md"
+    _sym_intention.write_text(
+        "---\ntitle: Symlink intention\ntype: intention\nstatus: pending\n---\n\nBody.\n"
+    )
+    _sym_prev_ro = server.READ_ONLY
+    server.READ_ONLY = False
+    _sym_res = json.loads(server._handle_resolve_intention(
+        _g3, {"slug": "symlink-intention", "resolution": "done via symlink"}))
+    server.READ_ONLY = _sym_prev_ro
+    check("resolve_intention handler works with a symlinked vault path",
+          _sym_res.get("ok") is True
+          and _sym_res.get("path") == "intentions/symlink-intention.md"
+          and "status: done" in _sym_intention.read_text(),
+          str(_sym_res))
 except Exception as _e:
     check("resolve_vault_path works with a symlinked vault path", False, repr(_e))
 finally:

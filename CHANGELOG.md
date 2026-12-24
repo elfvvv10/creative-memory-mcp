@@ -15,6 +15,8 @@ Second cold-agent review (fresh `cmtest` profile) — fixes:
 ### Symlinked vault paths
 - `_resolve_vault_path` compares against `VAULT_PATH.resolve()` — a vault path containing a
   symlink (or a relative path) no longer rejects valid slugs in `resolve_intention`.
+- `resolve_intention`'s success response builds `path` relative to `VAULT_PATH.resolve()` too, so
+  resolving under a symlinked vault path returns `{"ok": true}` instead of raising after the write.
 
 ### Smaller fixes
 - `read_next_actions`: unworked tracks now say "no sessions logged yet" instead of
@@ -26,7 +28,7 @@ Second cold-agent review (fresh `cmtest` profile) — fixes:
 - Docs: the `creative-session` skill is described as **recommended** (bundled automatically by the
   Hermes plugin; manual copy only for non-plugin setups) instead of optional; `AGENT-README.md`
   gains a "The session skill — use it" section; README quick-start clarifies plugin vs manual.
-- Tests 93 → 102. `server.py` / `plugin.json`: version `0.3.2`.
+- Tests 93 → 103. `server.py` / `plugin.json`: version `0.3.2`.
 
 ## v0.3.1 — 2026-12-24
 
