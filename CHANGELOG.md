@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.3.5 — 2026-12-28
+
+Catalog review fixes (Hermes plugin catalog PR #175774, `teknium1`):
+
+### Read-only gating now covers direct skill edits
+- `creative-session` skill: new **Read-only gate** before any direct file edit — call
+  `read_creative_status` and require `read_only` to be explicitly `false`; if it is `true`, missing,
+  or unchecked, make no file edits — draft in chat and wait for write mode.
+- `AGENT-README.md` (tool notes, house rule 8, first-run) and `README.md` state the same and clarify
+  that the MCP server enforces its own tools but cannot sandbox an agent's file tools.
+- README/MCP server write claims mention the backup requirement.
+
+### Vault boundary enforced for linked paths
+- New `_is_within_vault()`, `_safe_read_text()`, `_safe_write_text()` helpers; every note/state read
+  and write resolves through them so paths (including symlinks) must resolve inside the vault.
+- `VaultGraph._scan` and folder listings skip symlinks resolving outside the vault; symlinked
+  `intentions/`, `constraints/` or `meta/` directories cannot redirect writes outside; entry paths
+  in `write_intention` / `write_constraint` now go through `_resolve_vault_path`.
+- Tests: escaping symlinked note is not indexed / refused; symlinked folders refuse writes and
+  leave outside directories untouched.
+
+### Backups must succeed before overwrites
+- New `_backup_before_overwrite()`: when `CREATIVE_MEMORY_BACKUP_ON_WRITE=true`, a failed backup
+  returns an error and blocks the overwrite (capture, `resolve_intention`,
+  `read_suggest_links(auto_fix=true)`); removed the dead backup block in create-only
+  `write_intention`. README/config wording updated — backup failures no longer pass silently.
+- Test: a failing backup (`.md.bak` path blocked by a directory) leaves the note unchanged and
+  returns "Backup failed".
+- Tests 121 → 128. `server.py` / `plugin.json`: version `0.3.5`.
+
 ## v0.3.4 — 2026-12-24
 
 Fresh-vault first-run test (`cmtest` profile, fresh starter vault) — fixes:

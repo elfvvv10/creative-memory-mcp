@@ -744,6 +744,84 @@ check("unlinked mentions ignore template/meta notes",
       not any("templates/" in m.get("suggested_target", "") for m in _unlinked_tpl),
       str(_unlinked_tpl))
 
+# v0.3.5 review fixes: path boundary incl. symlinks, failed backups block overwrites
+print("─── Review v0.3.5 security fixes ───")
+_outside_secret = Path(_test_dir) / "outside-secret.md"
+_outside_secret.write_text("TOP SECRET\n")
+_escape_link = _test_vault / "track-notes" / "099-escape.md"
+if _escape_link.is_symlink():
+    _escape_link.unlink()
+_escape_link.symlink_to(_outside_secret)
+_g7 = server.VaultGraph(_test_vault)
+_g7._scan()
+check("symlinked note resolving outside vault is not indexed",
+      "track-notes/099-escape.md" not in _g7.nodes,
+      str(sorted(_g7.nodes.keys())[-3:]))
+try:
+    server._safe_read_text(_escape_link)
+    check("safe_read_text rejects symlink escaping vault", False)
+except ValueError as e:
+    check("safe_read_text rejects symlink escaping vault",
+          "inside the configured vault" in str(e))
+server.READ_ONLY = False
+_esc_res = json.loads(server._handle_write_capture_session(
+    _g7, {"track": "099-escape", "content": "should not write"}))
+check("capture on escaping symlink leaves outside file untouched",
+      "error" in _esc_res and _outside_secret.read_text() == "TOP SECRET\n",
+      str(_esc_res))
+
+# Symlinked folders for new-note / bookkeeping writes
+_sym_root = Path(_test_dir) / "boundary-vault"
+(_sym_root / "track-notes").mkdir(parents=True, exist_ok=True)
+_out_int = Path(_test_dir) / "outside-intentions"
+_out_con = Path(_test_dir) / "outside-constraints"
+_out_meta = Path(_test_dir) / "outside-meta"
+for _d in (_out_int, _out_con, _out_meta):
+    _d.mkdir(exist_ok=True)
+for _name, _tgt in (("intentions", _out_int), ("constraints", _out_con), ("meta", _out_meta)):
+    _ln = _sym_root / _name
+    if _ln.is_symlink():
+        _ln.unlink()
+    if not _ln.exists():
+        _ln.symlink_to(_tgt, target_is_directory=True)
+_prev_vp7 = server.VAULT_PATH
+server.VAULT_PATH = _sym_root
+try:
+    _g8 = server.VaultGraph(_sym_root)
+    _g8._scan()
+    _int_res = json.loads(server._handle_write_intention(_g8, {"title": "Symlink Escape"}))
+    check("write_intention refuses symlinked intentions dir outside vault",
+          "error" in _int_res and not (_out_int / "symlink-escape.md").exists(),
+          str(_int_res))
+    _con_res = json.loads(server._handle_write_constraint(_g8, {"title": "Symlink Escape"}))
+    check("write_constraint refuses symlinked constraints dir outside vault",
+          "error" in _con_res and not (_out_con / "symlink-escape.md").exists(),
+          str(_con_res))
+    _tim_res = json.loads(server._handle_start_session_timer(_g8, {"track": "x"}))
+    check("start_session_timer refuses symlinked meta dir outside vault",
+          "error" in _tim_res and not (_out_meta / "session-timer.json").exists(),
+          str(_tim_res))
+finally:
+    server.VAULT_PATH = _prev_vp7
+
+# Failed backup blocks overwrite
+_bk_note = _test_vault / "track-notes" / "008-backup-fail.md"
+_bk_note.write_text("# 008 — Backup Fail\n\n**Status:** Seed\n\nBody.\n")
+_bk_dir = _test_vault / "track-notes" / "008-backup-fail.md.bak"
+_bk_dir.mkdir(exist_ok=True)
+_g9 = server.VaultGraph(_test_vault)
+_g9._scan()
+_bk_res = json.loads(server._handle_write_capture_session(
+    _g9, {"track": "008", "content": "must not land"}))
+check("failed backup blocks the overwrite",
+      "error" in _bk_res and "Backup failed" in _bk_res.get("error", "")
+      and "must not land" not in _bk_note.read_text()
+      and _bk_note.read_text().startswith("# 008 — Backup Fail"),
+      str(_bk_res))
+_bk_dir.rmdir()
+if _escape_link.is_symlink():
+    _escape_link.unlink()
+
 server.ATTRIBUTION = _prev_att5
 server.READ_ONLY = _ro_prev2
 

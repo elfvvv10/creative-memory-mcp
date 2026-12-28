@@ -25,7 +25,7 @@ from pathlib import Path
 from datetime import datetime, timedelta
 from collections import defaultdict
 
-__version__ = "0.3.4"
+__version__ = "0.3.5"
 
 
 def _init_vault(target: str) -> int:
@@ -186,6 +186,50 @@ def _resolve_vault_path(relative: str) -> Path:
         raise ValueError("Path must stay inside the configured vault") from exc
     return resolved
 
+
+def _is_within_vault(path: Path, vault_root: Path | None = None) -> bool:
+    """True when *path* resolves inside the vault (symlinks are followed)."""
+    root = (vault_root or VAULT_PATH).resolve()
+    try:
+        path.resolve().relative_to(root)
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def _safe_read_text(path: Path) -> str:
+    """Read a vault file only after verifying its resolved target is inside."""
+    if not _is_within_vault(path):
+        raise ValueError("Path must stay inside the configured vault")
+    return path.read_text()
+
+
+def _safe_write_text(path: Path, text: str) -> None:
+    """Write a vault file only after verifying its resolved target is inside."""
+    if not _is_within_vault(path):
+        raise ValueError("Path must stay inside the configured vault")
+    path.write_text(text)
+
+
+def _backup_before_overwrite(path: Path) -> str | None:
+    """Back up *path* to <name>.md.bak before an overwrite.
+
+    Returns None on success (or when backups are disabled), or an error
+    message. When backups are enabled a failed backup must block the write so
+    the documented backup guarantee holds.
+    """
+    if not BACKUP_ON_WRITE:
+        return None
+    try:
+        _safe_write_text(path.with_suffix(".md.bak"), _safe_read_text(path))
+    except Exception as exc:
+        return (
+            f"Backup failed before writing {path.name}: {exc}. The note was not "
+            "changed. Fix the backup path or set "
+            "CREATIVE_MEMORY_BACKUP_ON_WRITE=false to write without a backup."
+        )
+    return None
+
 # ═══════════════════════════════════════════════════════════════════════
 # Vault Graph Engine
 # ═══════════════════════════════════════════════════════════════════════
@@ -251,12 +295,15 @@ class VaultGraph:
                 continue
             if ".venv" in f.parts or "site-packages" in f.parts:
                 continue
+            # Skip symlinked paths whose resolved target escapes the vault
+            if not _is_within_vault(f, self.vault_path):
+                continue
 
             rel = str(f.relative_to(self.vault_path))
             folder = str(f.parent.relative_to(self.vault_path)) if f.parent != self.vault_path else ""
 
             try:
-                text = f.read_text()
+                text = _safe_read_text(f)
             except Exception:
                 continue
 
@@ -738,15 +785,17 @@ def _find_unlinked_mentions(text: str, graph: VaultGraph, source_path: str) -> l
 
 def _handle_read_creative_status(g: VaultGraph) -> str:
     """High-level creative pulse check."""
-    total_notes = len(list(VAULT_PATH.rglob("*.md")))
+    total_notes = len([f for f in VAULT_PATH.rglob("*.md") if _is_within_vault(f)])
 
     tracks: list[dict] = []
     track_dir = VAULT_PATH / "track-notes"
     if track_dir.exists():
         for f in sorted(track_dir.glob("*.md")):
+            if not _is_within_vault(f):
+                continue
             mtime = datetime.fromtimestamp(f.stat().st_mtime)
             try:
-                text = f.read_text()
+                text = _safe_read_text(f)
             except Exception:
                 continue
             meta = _parse_inline_metadata(text)
@@ -767,7 +816,8 @@ def _handle_read_creative_status(g: VaultGraph) -> str:
     patterns: list[str] = []
     pf_dir = VAULT_PATH / "production-flows"
     if pf_dir.exists():
-        patterns = sorted(f.stem for f in pf_dir.glob("*.md") if not f.name.startswith("."))
+        patterns = sorted(f.stem for f in pf_dir.glob("*.md")
+                          if not f.name.startswith(".") and _is_within_vault(f))
 
     stats = g.get_stats()
 
@@ -781,7 +831,7 @@ def _handle_read_creative_status(g: VaultGraph) -> str:
     for t in tracks:
         f = VAULT_PATH / t["path"]
         try:
-            expiry = _parse_session_expiry(f.read_text())
+            expiry = _parse_session_expiry(_safe_read_text(f))
             if not expiry["valid"] and expiry["valid_until"]:
                 stale_tracks.append(t["id"])
         except Exception:
@@ -814,7 +864,7 @@ def _handle_read_track_dashboard(g: VaultGraph, arguments: dict) -> str:
     track_path = g.find_track(track_id)
     if not track_path:
         track_dir = VAULT_PATH / "track-notes"
-        available = sorted(f.stem for f in track_dir.glob("*.md")) if track_dir.exists() else []
+        available = sorted(f.stem for f in track_dir.glob("*.md") if _is_within_vault(f)) if track_dir.exists() else []
         return json.dumps({
             "error": f"No track found matching '{track_id}'.",
             "available_tracks": available,
@@ -822,7 +872,7 @@ def _handle_read_track_dashboard(g: VaultGraph, arguments: dict) -> str:
 
     f = VAULT_PATH / track_path
     try:
-        text = f.read_text()
+        text = _safe_read_text(f)
     except Exception as e:
         return json.dumps({"error": f"Cannot read {track_path}: {e}"})
 
@@ -1017,7 +1067,7 @@ def _handle_read_search_vault(g: VaultGraph, arguments: dict) -> str:
 
         f = VAULT_PATH / rel
         try:
-            text_lower = f.read_text().lower()
+            text_lower = _safe_read_text(f).lower()
         except Exception:
             continue
 
@@ -1032,7 +1082,7 @@ def _handle_read_search_vault(g: VaultGraph, arguments: dict) -> str:
             score += 5
 
         # Build excerpt
-        full_text = f.read_text()
+        full_text = _safe_read_text(f)
         idx = full_text.lower().find(query_lower)
         start = max(0, idx - 60)
         end = min(len(full_text), idx + len(query) + 60)
@@ -1079,7 +1129,7 @@ def _handle_write_capture_session(g: VaultGraph, arguments: dict) -> str:
     track_path = g.find_track(track_id)
     if not track_path:
         track_dir = VAULT_PATH / "track-notes"
-        available = sorted(f.stem for f in track_dir.glob("*.md")) if track_dir.exists() else []
+        available = sorted(f.stem for f in track_dir.glob("*.md") if _is_within_vault(f)) if track_dir.exists() else []
         return json.dumps({
             "error": f"No track found matching '{track_id}'.",
             "available_tracks": available,
@@ -1087,13 +1137,11 @@ def _handle_write_capture_session(g: VaultGraph, arguments: dict) -> str:
 
     f = VAULT_PATH / track_path
 
-    # Backup before writing
-    if BACKUP_ON_WRITE:
-        backup_path = f.with_suffix(".md.bak")
-        try:
-            backup_path.write_text(f.read_text())
-        except Exception:
-            pass  # best-effort backup
+    # Backup before writing — verified inside the vault; a failed backup
+    # blocks the overwrite so the documented guarantee holds.
+    backup_error = _backup_before_overwrite(f)
+    if backup_error:
+        return json.dumps({"error": backup_error})
 
     today = datetime.now().strftime("%Y-%m-%d")
 
@@ -1102,7 +1150,7 @@ def _handle_write_capture_session(g: VaultGraph, arguments: dict) -> str:
     pf_dir = VAULT_PATH / "production-flows"
     if pf_dir.exists():
         for pf in sorted(pf_dir.glob("*.md")):
-            if pf.name.startswith("."):
+            if pf.name.startswith(".") or not _is_within_vault(pf):
                 continue
             keywords = pf.stem.replace("-", " ")
             if keywords.lower() in content.lower():
@@ -1129,7 +1177,7 @@ def _handle_write_capture_session(g: VaultGraph, arguments: dict) -> str:
     )
 
     try:
-        current = f.read_text()
+        current = _safe_read_text(f)
     except Exception as e:
         return json.dumps({"error": f"Cannot read {track_path}: {e}"})
 
@@ -1203,7 +1251,7 @@ def _handle_write_capture_session(g: VaultGraph, arguments: dict) -> str:
         new_text = current.rstrip() + entry
 
     try:
-        f.write_text(new_text)
+        _safe_write_text(f, new_text)
     except Exception as e:
         return json.dumps({"error": f"Cannot write to {track_path}: {e}"})
 
@@ -1230,12 +1278,13 @@ def _write_session_state(track_id: str, *, capture_pending: bool) -> None:
     """
     (VAULT_PATH / "meta").mkdir(parents=True, exist_ok=True)
     try:
-        (VAULT_PATH / "meta" / "session-state.json").write_text(
+        _safe_write_text(
+            VAULT_PATH / "meta" / "session-state.json",
             json.dumps({
                 "track_id": track_id,
                 "capture_pending": capture_pending,
                 "since": datetime.now().isoformat(),
-            }, indent=2)
+            }, indent=2),
         )
     except Exception:
         pass
@@ -1247,7 +1296,7 @@ def _check_orphan_session() -> str | None:
     if not state_file.exists():
         return None
     try:
-        state = json.loads(state_file.read_text())
+        state = json.loads(_safe_read_text(state_file))
         if state.get("capture_pending"):
             orphan_track = state.get("track_id", "unknown")
             return (
@@ -1324,8 +1373,8 @@ def _handle_log_session(g: VaultGraph, arguments: dict) -> str:
     entry = f"\n\n{header}\n\n{bullets.strip()}\n"
 
     try:
-        existing = log_path.read_text() if log_path.exists() else ""
-        log_path.write_text(existing.rstrip() + entry)
+        existing = _safe_read_text(log_path) if log_path.exists() else ""
+        _safe_write_text(log_path, existing.rstrip() + entry)
     except Exception as e:
         return json.dumps({"error": f"Cannot write session log: {e}"})
 
@@ -1374,7 +1423,7 @@ def _get_all_track_metadata(g: VaultGraph) -> list[dict]:
         if node["type"] != "track":
             continue
         try:
-            text = (VAULT_PATH / rel).read_text()
+            text = _safe_read_text(VAULT_PATH / rel)
         except Exception:
             continue
         meta = _parse_inline_metadata(text)
@@ -1399,7 +1448,7 @@ def _handle_read_patterns(g: VaultGraph, arguments: dict) -> str:
         return json.dumps({"patterns": [], "message": "No production-flows/ folder found."}, indent=2)
 
     for pf in sorted(pf_dir.glob("*.md")):
-        if pf.name.startswith("."):
+        if pf.name.startswith(".") or not _is_within_vault(pf):
             continue
         rel = str(pf.relative_to(VAULT_PATH))
         node = g.nodes.get(rel, {})
@@ -1410,7 +1459,7 @@ def _handle_read_patterns(g: VaultGraph, arguments: dict) -> str:
             if bl["source_type"] == "track":
                 # Get track status
                 try:
-                    t_text = (VAULT_PATH / bl["source"]).read_text()
+                    t_text = _safe_read_text(VAULT_PATH / bl["source"])
                     t_meta = _parse_inline_metadata(t_text)
                     t_status = t_meta.get("status", "Unknown")
                 except Exception:
@@ -1460,7 +1509,7 @@ def _handle_read_cross_track_query(g: VaultGraph, arguments: dict) -> str:
         for bl in backlinks:
             if bl["source_type"] == "track":
                 try:
-                    t_text = (VAULT_PATH / bl["source"]).read_text()
+                    t_text = _safe_read_text(VAULT_PATH / bl["source"])
                     t_meta = _parse_inline_metadata(t_text)
                 except Exception:
                     t_meta = {}
@@ -1483,7 +1532,7 @@ def _handle_read_cross_track_query(g: VaultGraph, arguments: dict) -> str:
         for bl in backlinks:
             if bl["source_type"] == "track":
                 try:
-                    t_text = (VAULT_PATH / bl["source"]).read_text()
+                    t_text = _safe_read_text(VAULT_PATH / bl["source"])
                     t_meta = _parse_inline_metadata(t_text)
                 except Exception:
                     t_meta = {}
@@ -1502,7 +1551,7 @@ def _handle_read_cross_track_query(g: VaultGraph, arguments: dict) -> str:
         all_tracks = _get_all_track_metadata(g)
         for t in all_tracks:
             try:
-                text = (VAULT_PATH / t["path"]).read_text().lower()
+                text = _safe_read_text(VAULT_PATH / t["path"]).lower()
             except Exception:
                 continue
             if pattern_lower in text:
@@ -1510,7 +1559,7 @@ def _handle_read_cross_track_query(g: VaultGraph, arguments: dict) -> str:
                 idx = text.find(pattern_lower)
                 start = max(0, idx - 40)
                 end = min(len(text), idx + len(pattern) + 40)
-                excerpt = "…" + (VAULT_PATH / t["path"]).read_text()[start:end].replace("\n", " ").strip() + "…"
+                excerpt = "…" + _safe_read_text(VAULT_PATH / t["path"])[start:end].replace("\n", " ").strip() + "…"
                 results.append({
                     "track": t["id"],
                     "title": t["title"],
@@ -1646,7 +1695,7 @@ def _handle_read_find_orphans(g: VaultGraph, arguments: dict) -> str:
                 if folder and node2["folder"] != folder:
                     continue
                 try:
-                    text = (VAULT_PATH / rel2).read_text().lower()
+                    text = _safe_read_text(VAULT_PATH / rel2).lower()
                 except Exception:
                     continue
                 if title_lower in text and len(title_lower) > 7:
@@ -1685,7 +1734,7 @@ def _handle_read_suggest_links(g: VaultGraph, arguments: dict) -> str:
 
     f = VAULT_PATH / resolved
     try:
-        text = f.read_text()
+        text = _safe_read_text(f)
     except Exception as e:
         return json.dumps({"error": f"Cannot read {resolved}: {e}"})
 
@@ -1777,12 +1826,10 @@ def _handle_read_suggest_links(g: VaultGraph, arguments: dict) -> str:
                 "suggestions_found": len(suggestions),
             })
 
-        # Backup
-        if BACKUP_ON_WRITE:
-            try:
-                f.with_suffix(".md.bak").write_text(text)
-            except Exception:
-                pass
+        # Backup — a failed backup blocks the auto-fix write
+        backup_error = _backup_before_overwrite(f)
+        if backup_error:
+            return json.dumps({"error": backup_error})
 
         # Add high-confidence suggestions as wikilinks at first mention
         new_text = text
@@ -1802,7 +1849,7 @@ def _handle_read_suggest_links(g: VaultGraph, arguments: dict) -> str:
 
         if applied:
             try:
-                f.write_text(new_text)
+                _safe_write_text(f, new_text)
             except Exception as e:
                 return json.dumps({"error": f"Failed to write: {e}"})
 
@@ -1859,11 +1906,16 @@ def _handle_start_session_timer(g: VaultGraph, arguments: dict) -> str:
         "planned_minutes": duration_minutes,
     }
 
-    # Ensure meta/ exists
+    # Ensure meta/ exists; boundary-checked so a symlinked meta/ cannot
+    # redirect bookkeeping writes outside the vault.
     (VAULT_PATH / "meta").mkdir(parents=True, exist_ok=True)
-    (VAULT_PATH / "meta" / "session-timer.json").write_text(
-        json.dumps(timer_data, indent=2)
-    )
+    try:
+        _safe_write_text(
+            VAULT_PATH / "meta" / "session-timer.json",
+            json.dumps(timer_data, indent=2),
+        )
+    except Exception as e:
+        return json.dumps({"error": f"Cannot write session timer: {e}"})
 
     # Also mark session-state: a capture is pending for this track
     _write_session_state(track_id, capture_pending=True)
@@ -1901,7 +1953,10 @@ def _handle_check_session_timer(g: VaultGraph, arguments: dict) -> str:
             ),
         }, indent=2)
 
-    timer_data = json.loads(timer_file.read_text())
+    try:
+        timer_data = json.loads(_safe_read_text(timer_file))
+    except Exception as e:
+        return json.dumps({"error": f"Cannot read session timer: {e}"})
     started_at = datetime.fromisoformat(timer_data["started_at"])
     planned_minutes = timer_data.get("planned_minutes", 15)
     track_id = timer_data.get("track_id", "unknown")
@@ -1952,7 +2007,7 @@ def _handle_read_creativity_streak(g: VaultGraph, arguments: dict) -> str:
         if node["type"] != "track":
             continue
         try:
-            text = (VAULT_PATH / rel).read_text()
+            text = _safe_read_text(VAULT_PATH / rel)
         except Exception:
             continue
         dates = session_dates(text)
@@ -2116,8 +2171,10 @@ def _scan_intentions() -> list[dict]:
     results: list[dict] = []
 
     for f in sorted(intentions_dir.glob("*.md")):
+        if not _is_within_vault(f):
+            continue
         try:
-            text = f.read_text()
+            text = _safe_read_text(f)
         except Exception:
             continue
 
@@ -2257,21 +2314,16 @@ def _handle_write_intention(g: VaultGraph, arguments: dict) -> str:
     intentions_dir = VAULT_PATH / "intentions"
     intentions_dir.mkdir(parents=True, exist_ok=True)
 
-    f = intentions_dir / f"{slug}.md"
+    try:
+        f = _resolve_vault_path(f"intentions/{slug}.md")
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
     if f.exists():
         return json.dumps({
             "error": f"An intention with slug '{slug}' already exists. "
             f"Use a different title or resolve/delete the existing one first.",
-            "existing_path": str(f.relative_to(VAULT_PATH)),
+            "existing_path": str(f.relative_to(VAULT_PATH.resolve())),
         })
-
-    # Backup (best-effort, only matters if we're overwriting — here it's a create so no-op)
-    if BACKUP_ON_WRITE and f.exists():
-        try:
-            backup_path = f.with_suffix(".md.bak")
-            backup_path.write_text(f.read_text())
-        except Exception:
-            pass
 
     now_iso = datetime.now().isoformat()
 
@@ -2299,13 +2351,13 @@ def _handle_write_intention(g: VaultGraph, arguments: dict) -> str:
     content = "\n".join(fm_lines) + "\n\n" + "\n".join(body_lines) + "\n"
 
     try:
-        f.write_text(content)
+        _safe_write_text(f, content)
     except Exception as e:
         return json.dumps({"error": f"Cannot write to {f}: {e}"})
 
     return json.dumps({
         "ok": True,
-        "path": str(f.relative_to(VAULT_PATH)),
+        "path": f"intentions/{slug}.md",
         "slug": slug,
         "title": title,
         "message": f"Intention '{title}' created at intentions/{slug}.md.",
@@ -2350,21 +2402,18 @@ def _handle_resolve_intention(g: VaultGraph, arguments: dict) -> str:
         return json.dumps({"error": str(exc)})
 
     if not f.exists():
-        available = sorted(p.stem for p in intentions_dir.glob("*.md"))
+        available = sorted(p.stem for p in intentions_dir.glob("*.md") if _is_within_vault(p))
         return json.dumps({
             "error": f"No intention found with slug '{slug}'.",
             "available_intentions": available,
         })
 
-    # Backup
-    if BACKUP_ON_WRITE:
-        try:
-            backup_path = f.with_suffix(".md.bak")
-            backup_path.write_text(f.read_text())
-        except Exception:
-            pass
+    # Backup — a failed backup blocks the overwrite
+    backup_error = _backup_before_overwrite(f)
+    if backup_error:
+        return json.dumps({"error": backup_error})
 
-    current = f.read_text()
+    current = _safe_read_text(f)
 
     # Parse existing frontmatter and body
     fm = _parse_yaml_frontmatter(current)
@@ -2421,7 +2470,7 @@ def _handle_resolve_intention(g: VaultGraph, arguments: dict) -> str:
     new_content = "---\n" + "\n".join(new_fm_lines) + "\n---\n" + body
 
     try:
-        f.write_text(new_content)
+        _safe_write_text(f, new_content)
     except Exception as e:
         return json.dumps({"error": f"Cannot write to {f}: {e}"})
 
@@ -2463,8 +2512,10 @@ def _scan_constraints() -> list[dict]:
 
     for search_dir in search_dirs:
         for f in sorted(search_dir.rglob("*.md")):
+            if not _is_within_vault(f):
+                continue
             try:
-                text = f.read_text()
+                text = _safe_read_text(f)
             except Exception:
                 continue
 
@@ -2584,12 +2635,15 @@ def _handle_write_constraint(g: VaultGraph, arguments: dict) -> str:
     constraints_dir = VAULT_PATH / "constraints"
     constraints_dir.mkdir(parents=True, exist_ok=True)
 
-    f = constraints_dir / f"{slug}.md"
+    try:
+        f = _resolve_vault_path(f"constraints/{slug}.md")
+    except ValueError as exc:
+        return json.dumps({"error": str(exc)})
     if f.exists():
         return json.dumps({
             "error": f"A constraint with slug '{slug}' already exists. "
             f"Use a different title or update the existing one.",
-            "existing_path": str(f.relative_to(VAULT_PATH)),
+            "existing_path": str(f.relative_to(VAULT_PATH.resolve())),
         })
 
     now_iso = datetime.now().isoformat()
@@ -2616,13 +2670,13 @@ def _handle_write_constraint(g: VaultGraph, arguments: dict) -> str:
     content = "\n".join(fm_lines) + "\n\n" + "\n".join(body_lines) + "\n"
 
     try:
-        f.write_text(content)
+        _safe_write_text(f, content)
     except Exception as e:
         return json.dumps({"error": f"Cannot write to {f}: {e}"})
 
     return json.dumps({
         "ok": True,
-        "path": str(f.relative_to(VAULT_PATH)),
+        "path": f"constraints/{slug}.md",
         "slug": slug,
         "title": title,
         "scope": scope,
@@ -2646,7 +2700,7 @@ def _handle_read_next_actions(g: VaultGraph, arguments: dict) -> str:
 
     for t in all_tracks:
         try:
-            text = (VAULT_PATH / t["path"]).read_text()
+            text = _safe_read_text(VAULT_PATH / t["path"])
         except Exception:
             continue
 

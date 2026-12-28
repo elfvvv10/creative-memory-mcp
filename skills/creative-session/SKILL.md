@@ -11,13 +11,20 @@ A repeatable routine for working alongside a producer who keeps a Creative Memor
 
 When the producer starts a session, checks in mid-session, or finishes one ("I'm going in on <track>", "just had a session", "wrap this up"), or asks what to work on next.
 
+## Read-only gate — before any direct file edit
+
+The server defaults to read-only (`CREATIVE_MEMORY_READ_ONLY=true`). MCP write tools enforce this themselves, but plain markdown edits with your own file tools do not pass through the server. **Before creating or editing any vault file directly, call `read_creative_status` and require `read_only` to be explicitly `false`.**
+
+- If `read_only` is `true`, missing, or you cannot check it: make **no** file edits. Show the draft in chat and tell the producer you will write it once they enable write mode (`CREATIVE_MEMORY_READ_ONLY=false`, then restart/reload).
+- If `read_only` is `false`: the direct edits in steps 3 and 4 below are allowed.
+
 ## The loop
 
 ### 1. Start of session
 
-1. `read_creative_status` — where things stand.
+1. `read_creative_status` — where things stand (and the read-only gate above).
 2. `read_next_actions` (if they're asking what to work on) or `read_track_dashboard` for the chosen track.
-3. If the chosen track has no note yet (first run, or a new track), create it as a plain markdown file from `templates/track-note.md` — fill the frontmatter placeholders (`title`, `track_id`, `created`) and give it real content; there is no MCP tool that creates a track note.
+3. If the chosen track has no note yet (first run, or a new track), create it as a plain markdown file from `templates/track-note.md` — only after the read-only gate confirms write mode. Fill the frontmatter placeholders (`title`, `track_id`, `created`) and give it real content; there is no MCP tool that creates a track note.
 4. Read the top items of `Next Session Prompts` back to them — they are starting points already written down, not a plan you invented.
 5. Let the producer decide what happens. Don't hand them a schedule.
 
@@ -50,7 +57,7 @@ Rules for either mode:
 
 ### 4. Write it down
 
-- Track-note creation and these edits (reflection, Next Session Prompts, Decisions Log, current state) are plain markdown edits with your file tools — there is no MCP tool that creates or rewrites a whole track note. `write_capture_session`, `log_session` and the timer tools are the tool-backed parts.
+- Track-note creation and these edits (reflection, Next Session Prompts, Decisions Log, current state) are plain markdown edits with your file tools — only after the read-only gate above confirms `read_only: false`. There is no MCP tool that creates or rewrites a whole track note. `write_capture_session`, `log_session` and the timer tools are the tool-backed parts.
 - Put the reflection under `## Session Reflection — YYYY-MM-DD` — or fold it into that day's `## Session Note — YYYY-MM-DD` when it is one write-up. (The server only recognises `##`-level session headings.)
 - Rewrite `## Next Session Prompts` when the session changed the next step — top item first, concrete enough to start without having to decide.
 - Add dated bullets to `## Decisions Log` for anything that changed direction.

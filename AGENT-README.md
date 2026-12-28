@@ -140,7 +140,7 @@ Body: the rule, stated so it can be checked.
 - `log_session` — append a 3–5 bullet entry to `meta/session-log.md`
 - `write_capture_session` — append a dated `## Session Note — <today>` to a track note, auto-linking patterns it detects
 
-Track-note creation and other note edits (reflection, Next Session Prompts, Decisions Log, current state) are plain markdown edits with your file tools — there is no MCP tool that creates or rewrites a whole track note.
+Track-note creation and other note edits (reflection, Next Session Prompts, Decisions Log, current state) are plain markdown edits with your file tools — **only when `read_creative_status` has confirmed `read_only: false`**; if read-only is true or unknown, draft in chat and do not touch files. There is no MCP tool that creates or rewrites a whole track note.
 
 **Intentions and constraints**
 - `read_intentions` / `write_intention` / `resolve_intention`
@@ -155,7 +155,7 @@ Track-note creation and other note edits (reflection, Next Session Prompts, Deci
 5. **Contradictions are settled by date.** The newest dated entry wins. The current-state line at the top of `Vibe & Direction` is the truth; `Decisions Log` is history. If two statements conflict and the dates don't settle it, *flag it to the producer* — don't quietly pick one.
 6. **Supersede, don't delete.** Correct a decision with a new dated entry ("… — superseded 2026-01-04").
 7. **Mind the link graph.** Wikilink notes you mention; the graph tools can't see plain text.
-8. **Writes need opt-in.** The server defaults to `CREATIVE_MEMORY_READ_ONLY=true`: note write tools are hidden and refuse; with `false`, all 22 tools work and each note write backs the file up to `<name>.md.bak` first. One documented exception: `log_session`, `start_session_timer` and `mark_session_pending` still write their small `meta/` bookkeeping files (`session-log.md`, `session-state.json`, `session-timer.json`) in read-only mode — they never touch your notes.
+8. **Writes need opt-in.** The server defaults to `CREATIVE_MEMORY_READ_ONLY=true`: note write tools are hidden and refuse; with `false`, all 22 tools work and each note overwrite requires a successful backup to `<name>.md.bak` first (if the backup cannot be written, the write is refused). **Direct markdown edits with your own file tools need the same opt-in:** call `read_creative_status` and only create/edit vault files when `read_only` is explicitly `false`; if it is `true` or unknown, draft in chat instead. The MCP server can enforce its tools but cannot sandbox your file tools. One documented exception: `log_session`, `start_session_timer` and `mark_session_pending` still write their small `meta/` bookkeeping files (`session-log.md`, `session-state.json`, `session-timer.json`) in read-only mode — they never touch your notes.
 9. **Token discipline.** Notes grow long over months. Read dashboards and search results, not whole files; don't dump a track note unless asked.
 10. **The producer is the author.** You keep the memory; they make the calls.
 11. **Settings come from the environment, not the code.** Optional: `CREATIVE_MEMORY_ATTRIBUTION` (a name included in capture lines: `— <name>, captured via Creative Memory MCP`) and `CREATIVE_MEMORY_AUTHOR_DEFAULT` (default author for new intentions/constraints). Leave unset when the producer has no preference.
@@ -164,7 +164,7 @@ Track-note creation and other note edits (reflection, Next Session Prompts, Deci
 
 1. `read_creative_status` → it will say the vault is empty or nearly empty.
 2. The vault skeleton came from `vault-starter/` in the repo you installed from — use its folder layout and `templates/`. (If there is no vault yet, `server.py --init-vault <path>` creates one from the starter; it will not write into a non-empty directory.)
-3. Creating a track note from `templates/track-note.md`: fill the frontmatter placeholders (`title`, `track_id`, `created`) and write real content (including a dated `**Current state (YYYY-MM-DD):**` line). `write_capture_session` fills `**Last worked:**` and the `## Session Note — YYYY-MM-DD` heading on first capture — or date them yourself when you create the note.
+3. Creating a track note from `templates/track-note.md`: first confirm the read-only gate (`read_creative_status` → `read_only: false`), then fill the frontmatter placeholders (`title`, `track_id`, `created`) and write real content (including a dated `**Current state (YYYY-MM-DD):**` line). In read-only or when you cannot check, draft the note in chat instead of writing files. `write_capture_session` fills `**Last worked:**` and the `## Session Note — YYYY-MM-DD` heading on first capture — or date them yourself when you create the note.
 4. Backfill nothing. The first session note is what *they* did and said today.
 
 ## If something looks wrong
