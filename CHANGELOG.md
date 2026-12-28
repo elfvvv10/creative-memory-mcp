@@ -28,7 +28,10 @@ Catalog review fixes (Hermes plugin catalog PR #175774, `teknium1`):
   `write_intention`. README/config wording updated — backup failures no longer pass silently.
 - Test: a failing backup (`.md.bak` path blocked by a directory) leaves the note unchanged and
   returns "Backup failed".
-- Tests 121 → 128. `server.py` / `plugin.json`: version `0.3.5`.
+- Review follow-ups: `_write_session_state` returns its error so `mark_session_pending` surfaces
+  a symlinked-`meta/` failure instead of reporting `marked`; `read_suggest_links(auto_fix)` only
+  backs up when there is an actual write (no stray `.md.bak` when no suggestion passes).
+- Tests 121 → 129. `server.py` / `plugin.json`: version `0.3.5`.
 
 ## v0.3.4 — 2026-12-24
 

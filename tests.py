@@ -801,6 +801,10 @@ try:
     check("start_session_timer refuses symlinked meta dir outside vault",
           "error" in _tim_res and not (_out_meta / "session-timer.json").exists(),
           str(_tim_res))
+    _mark_res = json.loads(server._handle_mark_session_pending(_g8, {"track": "x"}))
+    check("mark_session_pending surfaces symlinked meta write error",
+          "error" in _mark_res and not (_out_meta / "session-state.json").exists(),
+          str(_mark_res))
 finally:
     server.VAULT_PATH = _prev_vp7
 

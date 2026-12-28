@@ -1270,11 +1270,11 @@ def _handle_write_capture_session(g: VaultGraph, arguments: dict) -> str:
     }, indent=2)
 
 
-def _write_session_state(track_id: str, *, capture_pending: bool) -> None:
+def _write_session_state(track_id: str, *, capture_pending: bool) -> str | None:
     """Write meta/session-state.json — lightweight capture-needed marker.
 
     Decoupled from the timer so informal sessions (no timer started) still
-    get orphan-detection coverage.  Best-effort — errors are silent.
+    get orphan-detection coverage. Returns None on success or an error message.
     """
     (VAULT_PATH / "meta").mkdir(parents=True, exist_ok=True)
     try:
@@ -1286,8 +1286,9 @@ def _write_session_state(track_id: str, *, capture_pending: bool) -> None:
                 "since": datetime.now().isoformat(),
             }, indent=2),
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        return str(exc)
+    return None
 
 
 def _check_orphan_session() -> str | None:
@@ -1327,7 +1328,9 @@ def _handle_mark_session_pending(g: VaultGraph, arguments: dict) -> str:
     # Check for existing orphan
     orphan_warning = _check_orphan_session()
 
-    _write_session_state(track_id, capture_pending=True)
+    state_error = _write_session_state(track_id, capture_pending=True)
+    if state_error:
+        return json.dumps({"error": f"Cannot write session state: {state_error}"})
 
     result = {
         "status": "marked",
@@ -1826,11 +1829,6 @@ def _handle_read_suggest_links(g: VaultGraph, arguments: dict) -> str:
                 "suggestions_found": len(suggestions),
             })
 
-        # Backup — a failed backup blocks the auto-fix write
-        backup_error = _backup_before_overwrite(f)
-        if backup_error:
-            return json.dumps({"error": backup_error})
-
         # Add high-confidence suggestions as wikilinks at first mention
         new_text = text
         for s in suggestions:
@@ -1848,6 +1846,10 @@ def _handle_read_suggest_links(g: VaultGraph, arguments: dict) -> str:
                     applied.append(target_stem)
 
         if applied:
+            # Backup only when there is an actual write; a failed backup blocks it
+            backup_error = _backup_before_overwrite(f)
+            if backup_error:
+                return json.dumps({"error": backup_error})
             try:
                 _safe_write_text(f, new_text)
             except Exception as e:
